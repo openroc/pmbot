@@ -1,0 +1,339 @@
+"""Application wiring.
+
+:class:`TradingApp` assembles the full system - transport, market data,
+strategy, risk, execution - and runs the trading loop.  The same class powers
+paper trading (with live market data) and live trading; the only difference
+is which broker is used.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Callable
+
+from .clients.auth import Credentials, build_trading_client, check_credentials
+from .clients.clob import PolymarketCLOBClient
+from .clients.gamma import GammaClient
+from .config import Settings
+from .errors import PMBotError
+from .execution.broker import Broker
+from .execution.engine import ExecutionEngine
+from .execution.live import LiveBroker
+from .execution.paper import PaperBroker
+from .http import ResilientSession
+from .logging_setup import configure_logging, context_filter, get_logger
+from .marketdata.collector import MarketDataCollector
+from .marketdata.recorder import MarketDataRecorder
+from .models import OrderBook, Portfolio
+from .monitoring import ErrorMonitor
+from .risk.guards import GuardConfig, GuardSet
+from .risk.manager import RiskManager
+from .strategy.base import Strategy, StrategyContext
+from .strategy.strategies import create_strategy
+
+logger = get_logger("app")
+
+
+@dataclass
+class AppStatus:
+    """Snapshot of the running system."""
+
+    mode: str
+    tokens: list[str]
+    equity: float
+    cash: float
+    positions: int
+    orders_submitted: int
+    orders_blocked: int
+    risk_blocks: int
+    open_orders: int
+    uptime_s: float
+    last_error: str = ""
+
+
+class TradingApp:
+    """The trading system."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        strategy: Strategy | None = None,
+        broker: Broker | None = None,
+        client: PolymarketCLOBClient | None = None,
+        recorder: MarketDataRecorder | None = None,
+        monitor: ErrorMonitor | None = None,
+    ) -> None:
+        self.settings = settings
+        self.monitor = monitor or ErrorMonitor(
+            threshold=settings.monitoring.error_threshold,
+            window_s=settings.monitoring.error_window_s,
+            webhook=settings.monitoring.alert_webhook,
+        )
+        self.strategy = strategy or create_strategy(settings.strategy.name, settings.strategy.params)
+        self.recorder = recorder
+        self.session = ResilientSession(
+            timeout_s=settings.network.request_timeout_s,
+            max_retries=settings.network.max_retries,
+            backoff_base_s=settings.network.backoff_base_s,
+            backoff_max_s=settings.network.backoff_max_s,
+            rate_limit_per_s=settings.network.rate_limit_per_s,
+            circuit_failure_threshold=settings.network.circuit_failure_threshold,
+            circuit_reset_s=settings.network.circuit_reset_s,
+            proxy=settings.network.proxy,
+            user_agent=settings.network.user_agent,
+        )
+        self.client = client or PolymarketCLOBClient(settings.network.clob_host, self.session)
+        self.gamma = GammaClient(settings.network.gamma_host, self.session)
+
+        self.portfolio = Portfolio(cash=Decimal(str(settings.risk.bankroll)))
+        self.risk = RiskManager(settings.risk, self.portfolio)
+        self.guards = GuardSet(
+            GuardConfig(
+                tick_size=Decimal(str(settings.execution.price_tick)),
+                min_size=Decimal(str(settings.risk.min_order_size)),
+                max_size=Decimal(str(settings.risk.max_order_size)),
+                max_price_deviation=Decimal(str(settings.risk.max_price_deviation)),
+                duplicate_window_s=settings.execution.duplicate_window_s,
+                max_open_orders=settings.risk.max_open_orders,
+            )
+        )
+        self.broker = broker or self._build_broker()
+        self.engine = ExecutionEngine(self.broker, self.risk, self.guards, self.monitor, settings)
+        self.collector: MarketDataCollector | None = None
+        self._started_at = time.time()
+        self._stop = threading.Event()
+        self._last_error = ""
+
+    # -- construction -------------------------------------------------------
+    def _build_broker(self) -> Broker:
+        if self.settings.is_live:
+            credentials = Credentials.from_env()
+            problems = check_credentials(credentials)
+            if problems:
+                raise PMBotError("missing credentials: " + "; ".join(problems))
+            trading_client = build_trading_client(self.settings.network.clob_host, credentials)
+            self.client._trading = trading_client  # noqa: SLF001 - intentional wiring
+            return LiveBroker(self.client)
+        return PaperBroker(
+            book_provider=lambda token_id: self.collector.latest(token_id) if self.collector else None,
+            fill_ratio=self.settings.execution.paper_fill_ratio,
+            latency_ms_mean=self.settings.execution.latency_ms_mean,
+            latency_ms_std=self.settings.execution.latency_ms_std,
+            partial_fill_ratio=self.settings.execution.partial_fill_ratio,
+        )
+
+    # -- market resolution --------------------------------------------------
+    def resolve_tokens(self) -> list[str]:
+        """Resolve the tokens to trade from the configuration."""
+        if self.settings.token_ids:
+            return list(self.settings.token_ids)
+        tokens: list[str] = []
+        for market_id in self.settings.market_ids:
+            market = self.client.get_market(market_id)
+            for token in market.tokens:
+                tokens.append(token.token_id)
+        return tokens
+
+    def setup_collector(self, token_ids: list[str]) -> MarketDataCollector:
+        self._load_tick_sizes(token_ids)
+        self.collector = MarketDataCollector(
+            fetch_books=self.client.get_books,
+            token_ids=token_ids,
+            settings=self.settings,
+            recorder=self.recorder if self.settings.market_data.record else None,
+        )
+        return self.collector
+
+    def _load_tick_sizes(self, token_ids: list[str]) -> None:
+        """Remember the exchange tick size per token (best effort)."""
+        for token_id in token_ids:
+            try:
+                tick = self.client.get_tick_size(token_id)
+            except Exception as exc:  # noqa: BLE001 - keep the configured default
+                logger.warning("could not fetch tick size for %s: %s", token_id[:12], exc)
+                continue
+            self.guards.set_tick_size(token_id, tick)
+
+    # -- trading loop -------------------------------------------------------
+    def step(self) -> list[Any]:
+        """Run one trading iteration over the currently cached books."""
+        results = []
+        if self.collector is None:
+            return results
+        traded: set[str] = set()
+        for token_id, book in self.collector.latest_all().items():
+            try:
+                self.collector.require_fresh(token_id)
+            except PMBotError as exc:
+                self.monitor.record_error("stale_data", str(exc))
+                continue
+            context = StrategyContext(
+                book=book,
+                portfolio=self.portfolio,
+                history=self.collector.history(token_id),
+                now_ms=book.timestamp,
+            )
+            signal = self.strategy.on_book(context)
+            if signal is None or not signal.is_actionable:
+                continue
+            result = self.engine.execute(signal, book=book)
+            results.append(result)
+            traded.add(signal.token_id)
+            if result.ok:
+                logger.info("executed: %s", result.order.side.value if result.order else "?")
+            elif result.rule:
+                logger.info("not executed (%s): %s", result.rule, result.reason)
+
+        # Defensive stops: flatten positions whose loss exceeds the limit.
+        marks = {
+            token_id: book.mid
+            for token_id, book in self.collector.latest_all().items()
+            if book.mid is not None
+        }
+        for stop_signal in self.risk.stop_loss_signals(marks):
+            if stop_signal.token_id in traded:
+                continue
+            result = self.engine.execute(stop_signal, book=self.collector.latest(stop_signal.token_id))
+            results.append(result)
+            if result.ok:
+                logger.warning("stop-loss executed for %s", stop_signal.token_id[:12])
+            else:
+                logger.warning("stop-loss not executed (%s): %s", result.rule, result.reason)
+
+        self._mark_positions()
+        return results
+
+    def _mark_positions(self) -> None:
+        if self.collector is None:
+            return
+        for token_id, position in self.portfolio.positions.items():
+            book = self.collector.latest(token_id)
+            if book is not None and book.mid is not None:
+                position.last_mark = book.mid
+
+    def run(self, duration_s: float | None = None, max_iterations: int | None = None) -> AppStatus:
+        """Run the trading loop until the duration/iteration budget is used up."""
+        token_ids = self.resolve_tokens()
+        if not token_ids:
+            raise PMBotError("no tokens to trade: set token_ids or market_ids in the configuration")
+        collector = self.setup_collector(token_ids)
+        context_filter.set_context(mode=self.settings.mode, tokens=len(token_ids))
+        logger.info(
+            "starting %s trading: %d token(s), strategy=%s, bankroll=%.2f",
+            self.settings.mode, len(token_ids), self.strategy.describe(), self.settings.risk.bankroll,
+        )
+        deadline = time.time() + duration_s if duration_s else None
+        iterations = 0
+        try:
+            while not self._stop.is_set():
+                if deadline is not None and time.time() >= deadline:
+                    break
+                if max_iterations is not None and iterations >= max_iterations:
+                    break
+                try:
+                    collector.poll_once()
+                except PMBotError as exc:
+                    self._last_error = str(exc)
+                    self.monitor.record_error("market_data", str(exc))
+                    self._stop.wait(self.settings.market_data.poll_interval_s)
+                    iterations += 1
+                    continue
+                self.step()
+                iterations += 1
+                self._stop.wait(self.settings.market_data.poll_interval_s)
+        except KeyboardInterrupt:
+            logger.warning("interrupted - shutting down")
+        finally:
+            self.shutdown()
+        return self.status()
+
+    def shutdown(self) -> None:
+        """Cancel open orders and release resources."""
+        try:
+            cancelled = self.engine.cancel_all_open()
+            if cancelled:
+                logger.info("cancelled %d open order(s) on shutdown", cancelled)
+        except Exception:  # noqa: BLE001 - shutdown must not raise
+            logger.exception("error while cancelling open orders")
+        if self.recorder is not None:
+            self.recorder.close()
+        self.session.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    # -- status -------------------------------------------------------------
+    def status(self) -> AppStatus:
+        return AppStatus(
+            mode=self.settings.mode,
+            tokens=self.settings.token_ids,
+            equity=float(self.portfolio.equity),
+            cash=float(self.portfolio.cash),
+            positions=len(self.portfolio.positions),
+            orders_submitted=self.engine.stats["submitted"],
+            orders_blocked=self.engine.stats["blocked"],
+            risk_blocks=len(self.risk.blocks),
+            open_orders=len(self.guards.open_orders),
+            uptime_s=time.time() - self._started_at,
+            last_error=self._last_error,
+        )
+
+
+def build_app(settings: Settings, **kwargs: Any) -> TradingApp:
+    """Create and configure a :class:`TradingApp`."""
+    configure_logging(
+        level=settings.monitoring.log_level,
+        log_file=settings.monitoring.log_file,
+        json_logs=settings.monitoring.json_logs,
+    )
+    return TradingApp(settings, **kwargs)
+
+
+def doctor(settings: Settings, *, check_network: bool = True) -> dict[str, Any]:
+    """Check the environment and report problems (used by ``pmbot doctor``)."""
+    from .clients.auth import Credentials
+
+    report: dict[str, Any] = {"checks": [], "ok": True}
+
+    def add(name: str, ok: bool, detail: str) -> None:
+        report["checks"].append({"name": name, "ok": ok, "detail": detail})
+        if not ok:
+            report["ok"] = False
+
+    add("config", True, f"mode={settings.mode}, bankroll={settings.risk.bankroll}")
+    add(
+        "risk-limits",
+        settings.risk.validate() is None,
+        f"max_exposure={settings.risk.max_total_exposure}, max_daily_loss={settings.risk.max_daily_loss}",
+    )
+
+    credentials = Credentials.from_env()
+    problems = check_credentials(credentials)
+    add("credentials", not problems, "; ".join(problems) if problems else credentials.masked())
+
+    try:
+        import py_clob_client  # noqa: F401
+
+        add("py-clob-client", True, "installed")
+    except ImportError:
+        add("py-clob-client", False, "not installed - live order placement is unavailable")
+
+    if check_network:
+        try:
+            client = PolymarketCLOBClient(settings.network.clob_host, ResilientSession(
+                timeout_s=settings.network.request_timeout_s,
+                max_retries=1,
+                rate_limit_per_s=settings.network.rate_limit_per_s,
+                proxy=settings.network.proxy,
+            ))
+            found, _cursor = client.list_markets(limit=1)
+            add("clob-api", True, f"reachable, {len(found)} market(s) returned")
+        except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
+            add("clob-api", False, f"unreachable: {exc}")
+    return report
+
+
+__all__ = ["TradingApp", "AppStatus", "build_app", "doctor"]

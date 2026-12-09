@@ -1,0 +1,191 @@
+# Architecture
+
+## 1. Design principles
+
+1. **One trading chain, many venues.** The strategy → risk → engine → broker chain
+   is identical in simulation, backtest, paper and live mode. Only the `Broker`
+   implementation changes. This is what makes the simulation evidence meaningful.
+2. **Fail closed.** A limit breach rejects the order with a named rule. Nothing is
+   silently resized, capped or dropped.
+3. **Decimal money, float statistics.** Every price, size and cash balance is a
+   `Decimal`. Floats appear only in metrics, where they are derived quantities.
+4. **Deterministic by default.** All randomness (synthetic market, latency model,
+   fill ratios) is seeded; the same seed produces byte-identical output.
+5. **Secrets never travel through the config file.** Credentials come from the
+   environment and are only ever printed in masked form.
+
+## 2. Layers
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ app.py / cli.py       orchestration, trading loop, commands          │
+├──────────────────────────────────────────────────────────────────────┤
+│ marketdata/           collector (poll, staleness, history) recorder   │
+│ strategy/             Signal → order intent                           │
+│ risk/                 manager (portfolio limits) + guards (hygiene)   │
+│ execution/            engine (safety chain) + paper/live brokers      │
+├──────────────────────────────────────────────────────────────────────┤
+│ clients/              clob.py, gamma.py, auth.py                     │
+│ http.py               ResilientSession (rate limit, retry, breaker)  │
+├──────────────────────────────────────────────────────────────────────┤
+│ config.py  logging_setup.py  monitoring.py  models.py  errors.py      │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Each layer only depends on the layers below it. `strategy/` never imports
+`execution/`; `risk/` never imports `clients/`. The only component that may talk
+to a broker is `execution/engine.py`.
+
+## 3. Data flow
+
+### Live / paper loop (`TradingApp.run`)
+
+```
+loop:
+  collector.poll_once()          GET /books for all tokens
+      ├─ staleness check         book older than max_staleness_s → skip
+      └─ recorder.append()       optional SQLite persistence
+  for each token:
+      signal = strategy.on_book(context)
+      if signal.is_actionable:
+          engine.execute(signal, book)         →  guards → risk → broker
+  risk.stop_loss_signals(marks)  →  flatten positions that breached the stop
+  portfolio mark-to-market
+  sleep(poll_interval_s)
+```
+
+`market_data` failures do not kill the loop: the error is recorded by the
+`ErrorMonitor`, and the loop continues after one poll interval.
+
+### Order path (`ExecutionEngine.execute`)
+
+```
+Signal(action, token_id, price, size_weight)
+  │
+  ├─ 1. build order
+  │      price  = signal price or book touch price, rounded to the tick
+  │      size   = risk.size_order(... depth = visible top-3 depth)
+  │      side   = BUY / SELL / CLOSE→ opposite of the position
+  │      client_order_id = stable idempotency key
+  │
+  ├─ 2. guards.validate(order, reference=book.mid)
+  │      kill_switch → max_open_orders → duplicate_order →
+  │      price_out_of_range → price_tick → max_price_deviation →
+  │      min_order_size → max_order_size
+  │
+  ├─ 3. risk.evaluate(...)
+  │      max_daily_loss → max_drawdown → max_total_exposure →
+  │      max_orders_per_minute → max_orders_per_day → non_positive_size →
+  │      no_equity → min_cash_reserve → max_position_per_market →
+  │      max_total_exposure (projected)
+  │
+  ├─ 4. submit with retries (transient errors only, auth errors fail fast)
+  │      failure → monitor.record_error + kill switch after N consecutive
+  │
+  └─ 5. collect fills → risk.apply_fill (avg-cost accounting) → portfolio
+```
+
+Every rejection returns an `ExecutionResult` with `ok=False` and the blocking
+`rule`; the application logs it as `not executed (<rule>): <reason>`.
+
+## 4. Modules
+
+### `http.py` — ResilientSession
+
+| Concern | Implementation |
+| --- | --- |
+| Rate limiting | token bucket, `network.rate_limit_per_s` |
+| Retries | `408, 425, 429, 500, 502, 503, 504`, exponential backoff with jitter, honours `Retry-After` |
+| Circuit breaker | CLOSED → OPEN (after N consecutive failures) → HALF_OPEN (after `circuit_reset_s`) → CLOSED |
+| Errors | `TransportError` (timeout/network/5xx), `RateLimitError` (429), `ApiError` (other 4xx and invalid JSON) |
+
+### `clients/clob.py` — PolymarketCLOBClient
+
+Read endpoints use `ResilientSession`; write endpoints are delegated to
+`py-clob-client` (`ClobClient`), which performs the EIP-712 signing and L2
+header authentication. Public methods:
+
+`list_markets`, `iter_markets`, `get_market`, `get_market_by_slug`, `get_book`,
+`get_books`, `get_midpoint`, `get_spread`, `get_price`, `get_tick_size`,
+`place_order`, `cancel_order`, `cancel_orders`, `get_orders`, `get_trades`,
+`cancel_all`.
+
+`get_tick_size` is used at start-up to learn the real tick size of every token
+being traded, so guard checks use the exchange's grid rather than the default.
+
+### `marketdata/collector.py`
+
+Polls `/books` for all configured tokens, keeps a bounded history per token
+(`history_window`), enforces `max_staleness_s`, and hands the current books to
+the strategy. `require_fresh(token_id)` raises when a book is too old — the
+trading loop treats that as `stale_data` and skips the token instead of trading
+on a stale price.
+
+### `strategy/`
+
+`Strategy.on_book(context) → Signal`. A `Signal` carries the action
+(`HOLD` / `BUY` / `SELL` / `CLOSE`), token id, price, confidence, size weight
+and a human-readable reason. `is_actionable` is false for `HOLD`.
+
+Adding a strategy means implementing `on_book` and registering it in
+`STRATEGY_REGISTRY` (`src/pmbot/strategy/strategies.py`); nothing else in the
+system has to change.
+
+### `risk/`
+
+* `RiskManager` — sizing (`size_order`), portfolio limits (`check_limits`,
+  `evaluate`), exposure accounting (`market_headroom`), defensive stop
+  (`stop_loss_signals`), equity tracking (day equity, peak equity, drawdown).
+* `GuardSet` — per-order hygiene: kill switch, open-order cap, duplicate
+  suppression window, price range, tick multiple, price band, size bounds, and
+  the idempotency key.
+
+### `execution/`
+
+* `broker.py` — the `Broker` protocol (`place_order`, `cancel_order`,
+  `get_state`), `OrderAck`, `OrderState`.
+* `paper.py` — simulated venue. Fills are produced by walking the real book:
+  a buy only consumes levels priced at or below the limit, a sell only levels at
+  or above it, the remainder rests, and the fill price is the VWAP of the filled
+  part. A limit price is never violated.
+* `live.py` — real exchange broker built on `py-clob-client`. It translates the
+  internal `Order` into a signed order, submits it, polls the order state and
+  maps the exchange payload back into `OrderAck`/`Fill`.
+* `engine.py` — the safety chain described above. It is the only component that
+  calls a broker.
+
+### `simulation/`
+
+* `synthetic.py` — a seeded generator producing realistic books: an AR(1)
+  mid-price with mean reversion, a persistent order-flow pressure state that
+  biases the book, independent bid/ask sizes, and prices snapped to the tick
+  grid. Four scenarios: `calm`, `volatile`, `illiquid`, `stressed`.
+* `backtest.py` — replays books through the *same* strategy → risk → engine →
+  paper-broker chain, with `wait_for_fills=False` so the synchronous venue does
+  not introduce artificial waits.
+* `metrics.py` — return, max drawdown, Sharpe, Sortino, win rate, profit
+  factor, turnover, exposure ratio, fee total, and order/risk counters.
+
+### `monitoring.py` — ErrorMonitor
+
+Keeps a rolling window of errors (`error_window_s`). When more than
+`error_threshold` errors occur in that window it logs an alert and, if
+`monitoring.alert_webhook` is set, POSTs a JSON alert to it.
+
+## 5. Extension points
+
+| I want to… | Do this |
+| --- | --- |
+| add a strategy | implement `on_book`, register in `STRATEGY_REGISTRY` |
+| add a venue | implement the `Broker` protocol, pass it to `TradingApp(broker=...)` |
+| change the risk policy | adjust `RiskConfig` / `RiskManager` — no other module needs to know |
+| record more market data | extend `MarketDataRecorder`; the backtester reads it as-is |
+| add a metric | extend `compute_metrics` in `simulation/metrics.py` |
+
+## 6. Concurrency
+
+The trading loop is single-threaded and deterministic by design; the HTTP
+session, rate limiter and circuit breaker are thread-safe, so a background
+recorder or a future websocket feeder can be added without touching the
+strategy path. Each `TradingApp` owns one `ResilientSession`; `shutdown()`
+cancels open orders, closes the recorder and closes the session.

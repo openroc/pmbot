@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+config/config.local.yaml
+config/live.local.yaml
+
+# Runtime data
+data/
+logs/
+*.sqlite
+*.sqlite-journal
+
+# Local release archives
+*.zip
+
+# Verification artifacts are intentionally tracked: they are the published
+# evidence of the last verification run. Regenerate with `scripts/verify.py`.
+
+# Tooling caches
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

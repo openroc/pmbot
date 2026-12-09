@@ -1,0 +1,82 @@
+# pmbot configuration
+#
+# Every value can be overridden by environment variables; see docs/CONFIGURATION.md.
+
+mode: paper                 # paper | live | backtest | simulation
+
+# Markets to trade.  Either list token ids directly...
+market_ids: []
+token_ids: []
+# ...or condition ids of CLOB markets (the Yes/ No tokens are resolved on start-up).
+# market_ids:
+#   - "0x...."
+
+network:
+  clob_host: "https://clob.polymarket.com"
+  gamma_host: "https://gamma-api.polymarket.com"
+  data_host: "https://data-api.polymarket.com"
+  request_timeout_s: 10.0
+  max_retries: 3
+  backoff_base_s: 0.5
+  backoff_max_s: 8.0
+  rate_limit_per_s: 8.0
+  circuit_failure_threshold: 5
+  circuit_reset_s: 30.0
+  proxy: null               # e.g. "http://127.0.0.1:7890"
+  user_agent: "pmbot/1.0"
+
+market_data:
+  poll_interval_s: 2.0
+  max_staleness_s: 15.0
+  record: true
+  db_path: "data/marketdata.sqlite"
+  history_window: 200
+
+strategy:
+  name: "order_book_imbalance"
+  params:
+    levels: 5
+    threshold: 0.35
+    max_spread: 0.05
+    min_depth: 50.0
+    mode: "reversion"       # reversion | momentum
+    size_weight: 1.0
+
+risk:
+  bankroll: 1000.0
+  risk_per_trade: 0.02
+  max_position_per_market: 0.25
+  max_total_exposure: 0.60
+  max_daily_loss: 0.10
+  max_drawdown: 0.25
+  min_cash_reserve: 0.10
+  max_orders_per_minute: 10
+  max_orders_per_day: 2000
+  max_open_orders: 8
+  max_price_deviation: 0.05
+  min_order_size: 5.0
+  max_order_size: 500.0
+  stop_loss_pct: 0.02          # close a position when the unrealised loss reaches 2% of equity
+  max_book_participation: 0.25  # never take more than 25% of the visible top-3 depth
+
+execution:
+  order_timeout_s: 30.0
+  cancel_on_timeout: true
+  max_attempts: 3
+  retry_backoff_s: 1.0
+  duplicate_window_s: 60.0
+  price_tick: 0.01
+  slippage_bps: 20.0
+  latency_ms_mean: 120.0
+  latency_ms_std: 40.0
+  partial_fill_ratio: 0.35
+  paper_fill_ratio: 1.0
+
+monitoring:
+  log_level: "INFO"
+  log_file: "logs/pmbot.log"
+  json_logs: false
+  error_threshold: 5
+  error_window_s: 300.0
+  alert_webhook: null
+  heartbeat_interval_s: 30.0

@@ -1,0 +1,6 @@
+# Runtime dependencies
+requests>=2.31
+PyYAML>=6.0
+
+# Live trading (order signing / L2 credentials) - optional:
+# py-clob-client>=0.34.0

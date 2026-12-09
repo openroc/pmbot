@@ -1,0 +1,218 @@
+# Operations
+
+How to run, observe and stop the bot.
+
+---
+
+## 1. Modes
+
+| Mode | Command | Market data | Venue | Real money |
+| --- | --- | --- | --- | --- |
+| Simulation | `pmbot simulate` | synthetic | simulated | no |
+| Backtest | `pmbot backtest` | recorded SQLite | simulated | no |
+| Paper | `pmbot paper` | live | simulated | no |
+| Live | `pmbot live --yes` | live | Polymarket CLOB | **yes** |
+
+The progression is deliberate: simulate → backtest → paper → live. Each stage
+exercises the same strategy/risk/execution chain.
+
+---
+
+## 2. Running it
+
+```bash
+# paper, 15 minutes, against live data
+pmbot paper --duration 900
+
+# paper, bounded number of iterations (useful in a smoke test)
+pmbot paper --iterations 20
+
+# live, with explicit confirmation
+pmbot live --yes --duration 3600
+```
+
+`pmbot live` without `--yes` prints a warning and exits with code **3**. There is
+no configuration flag that bypasses it.
+
+Stop a running bot with **Ctrl+C**. The shutdown path cancels resting orders,
+closes the recorder and closes the HTTP session.
+
+---
+
+## 3. Pre-flight checklist (live)
+
+1. `pmbot doctor` — all checks green (credentials, dependency, API reachability).
+2. `pmbot simulate --scenario volatile --seed 13 --steps 400` — runs and exits 0.
+3. `python scripts/verify.py` — full suite green, determinism check `identical`.
+4. `pmbot paper --duration 900` — a full paper session with no unexplained
+   `risk block` entries.
+5. Review `risk.*` in `config/config.yaml` against
+   [`RISK_CONTROLS.md`](RISK_CONTROLS.md). Use a small `bankroll`.
+6. Confirm `POLYMARKET_PRIVATE_KEY` (and/or the API credential trio) is set in
+   the environment of the process that will run the bot — not just your shell.
+7. Start with `pmbot live --yes --duration 600` and watch the first ten minutes.
+
+---
+
+## 4. Logging
+
+Logs go to **stderr** and, when `monitoring.log_file` is set, to a rotating file
+(5 MB × 3 backups).
+
+```yaml
+monitoring:
+  log_level: "INFO"
+  log_file: "logs/pmbot.log"
+  json_logs: false
+```
+
+Set `json_logs: true` for one JSON object per line (for a log shipper). Every
+record carries the trading context (`mode`, number of tokens).
+
+Useful lines:
+
+| Pattern | Meaning |
+| --- | --- |
+| `executed: BUY` | an order was filled |
+| `not executed (<rule>): <reason>` | an order was blocked — `<rule>` is the limit that stopped it |
+| `risk block [<rule>] <reason>` | the portfolio-level risk manager rejected an action |
+| `order blocked by guard [<rule>]` | a pre-trade guard rejected the order |
+| `ALERT error_rate: ...` | the error monitor raised an alert |
+| `KILL SWITCH engaged: ...` | trading has been halted automatically |
+| `stop-loss executed for <token>` | a defensive stop flattened a position |
+
+`monitoring.log_level: DEBUG` adds HTTP retry lines, tick-size lookup
+failures and detailed risk decisions.
+
+---
+
+## 5. Error monitoring and alerting
+
+`ErrorMonitor` keeps a rolling window of errors
+(`monitoring.error_window_s`, default 300 s). When more than
+`monitoring.error_threshold` (default 5) errors occur in that window, it logs
+
+```
+ALERT error_rate: 5 errors in the last 300s (threshold 5) {...}
+```
+
+and — if `monitoring.alert_webhook` is set — POSTs a JSON body
+(`kind`, `message`, `context`, `ts`) to that URL. Webhook delivery is
+best-effort: a failing webhook is logged and never interrupts trading.
+
+Error categories include `market_data`, `stale_data`, `order_submission`,
+`order_submission_retry`, `order_rejected`.
+
+A live snapshot is available via `app.monitor.snapshot()`.
+
+---
+
+## 6. The kill switch
+
+Automatic:
+
+* after `network.circuit_failure_threshold` (default 5) **consecutive** order
+  submission failures the switch engages and every new order is rejected with
+  the rule `kill_switch`;
+* resting orders are cancelled by `ExecutionEngine.cancel_all_open()`.
+
+Manual:
+
+```python
+app.guards.engage_kill_switch("operator stop")
+...
+app.guards.release_kill_switch()      # explicit, logged at WARNING
+```
+
+While engaged the bot keeps running, keeps collecting data and keeps logging —
+it simply refuses to send orders.
+
+---
+
+## 7. Health checks
+
+```bash
+pmbot doctor                 # with network
+pmbot doctor --offline       # without network
+```
+
+The report contains one entry per check: `config`, `risk-limits`, `credentials`
+(masked), `py-clob-client`, `clob-api`. Exit code is 0 when everything passed
+(offline mode always returns 0).
+
+For a running bot, watch the `AppStatus` JSON printed at the end of a session:
+
+```json
+{
+  "mode": "paper",
+  "tokens": ["..."],
+  "equity": 1002.31,
+  "cash": 412.10,
+  "positions": 3,
+  "orders_submitted": 42,
+  "orders_blocked": 7,
+  "risk_blocks": 5,
+  "open_orders": 0,
+  "uptime_s": 901.4,
+  "last_error": ""
+}
+```
+
+`orders_blocked` much larger than `orders_submitted` means a limit is binding —
+usually `max_total_exposure` or `max_position_per_market`. `last_error` should
+stay empty in a healthy run.
+
+---
+
+## 8. Data files
+
+| Path | Content | Can be deleted? |
+| --- | --- | --- |
+| `logs/pmbot.log` | rotating text log (5 MB × 3) | yes |
+| `data/marketdata.sqlite` | recorded order books | yes, but it removes the ability to backtest that period |
+| `artifacts/test_report.md`, `artifacts/test_results.json` | verification output | yes, regenerated by `scripts/verify.py` |
+
+---
+
+## 9. Recovery procedures
+
+**The bot behaves oddly / trades look wrong**
+1. Stop it (Ctrl+C).
+2. `pmbot doctor` — check the API and credentials.
+3. Read the last 200 lines of the log; look for `risk block` and
+   `not executed (...)` entries.
+4. Re-run `pmbot simulate` with the same seed to confirm the strategy and risk
+   code still behave as expected.
+
+**The kill switch is engaged**
+1. Find the cause in the log (`KILL SWITCH engaged: N consecutive order failures`).
+2. Fix the connectivity or credential problem.
+3. `app.guards.release_kill_switch()` (or restart the bot — the switch is
+   in-memory and is not persisted, so a restart clears it).
+
+**The circuit breaker keeps opening**
+* Raise `network.circuit_reset_s`, lower `network.rate_limit_per_s`, or check
+  whether the exchange is rate-limiting you (`RateLimitError`).
+
+**A position is stuck**
+* Check `positions` in the status output. A stuck position means the exit order
+  was rejected — look for the rule name in the log. Note that `max_position_per_market`
+  and `max_total_exposure` never block a *closing* trade, so a stuck position is
+  more likely an exchange rejection or a size-below-`min_order_size` issue.
+
+**Everything is blocked by `duplicate_order`**
+* The duplicate window (`execution.duplicate_window_s`, 60 s) suppresses
+  identical orders. If the strategy legitimately wants to re-enter the same
+  price and size within a minute, lower the window or vary the size.
+
+---
+
+## 10. Deployment notes
+
+* Run as an unprivileged user; the bot needs no special privileges.
+* Keep the credentials in the process environment or a secret manager, not in
+  the YAML file. `.env` is git-ignored.
+* The bot has no built-in scheduler; use cron, systemd or Task Scheduler.
+* Consider `pmbot paper` as a permanent canary process next to the live bot.
+* Before any upgrade, back up `config/` and `data/`, then re-run
+  `python -m pytest -q` and `python scripts/verify.py`.
