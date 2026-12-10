@@ -45,11 +45,16 @@ class ErrorMonitor:
     window_s: float = 300.0
     webhook: str | None = None
     on_alert: Callable[[Alert], None] | None = None
+    max_alerts: int = 200
 
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     _events: deque[tuple[float, str]] = field(default_factory=deque, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _alerts: list[Alert] = field(default_factory=list, repr=False)
+    # True while the window is above the threshold: the alert is raised once
+    # per crossing instead of once per error.
+    _alerted: bool = field(default=False, repr=False)
+    suppressed_alerts: int = field(default=0, repr=False)
 
     def record_error(self, kind: str, detail: str = "", **context: Any) -> int:
         """Record one error; returns the number of errors in the current window."""
@@ -59,7 +64,19 @@ class ErrorMonitor:
             self._events.append((now, kind))
             self._prune(now)
             window_count = len(self._events)
-        if window_count >= self.threshold:
+            alert_now = False
+            if window_count >= self.threshold:
+                if self._alerted:
+                    # The threshold was already reported - do not repeat it
+                    # for every further error in the window.
+                    self.suppressed_alerts += 1
+                else:
+                    self._alerted = True
+                    alert_now = True
+            else:
+                # The window drained below the threshold: re-arm the alert.
+                self._alerted = False
+        if alert_now:
             self.raise_alert(
                 "error_rate",
                 f"{window_count} errors in the last {self.window_s:.0f}s (threshold {self.threshold})",
@@ -71,6 +88,7 @@ class ErrorMonitor:
         """Reset the rolling window after a successful operation."""
         with self._lock:
             self._events.clear()
+            self._alerted = False
 
     def raise_alert(self, kind: str, message: str, context: dict[str, Any] | None = None) -> Alert:
         """Emit an alert (counter + callback + webhook)."""
@@ -78,6 +96,10 @@ class ErrorMonitor:
         with self._lock:
             self.counters[f"alert:{kind}"] += 1
             self._alerts.append(alert)
+            if len(self._alerts) > self.max_alerts:
+                # Keep the list bounded - the alerts are a diagnostic aid,
+                # not an audit log.
+                del self._alerts[: len(self._alerts) - self.max_alerts]
         logger.error("ALERT %s: %s %s", kind, message, alert.context)
         if self.on_alert:
             try:
@@ -114,6 +136,7 @@ class ErrorMonitor:
             return {
                 "counters": dict(self.counters),
                 "errors_in_window": len(self._events),
+                "suppressed_alerts": self.suppressed_alerts,
                 "alerts": [a.__dict__ for a in self._alerts[-20:]],
             }
 

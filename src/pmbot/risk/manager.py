@@ -112,11 +112,23 @@ class RiskManager:
 
     @property
     def total_exposure(self) -> float:
-        """Total absolute market value of open positions, as a fraction of equity."""
+        """Total absolute market value of open positions, as a fraction of equity.
+
+        Short positions occupy the same budget as long ones, so the value is
+        summed with absolute values.
+        """
         equity = float(self.portfolio.equity)
         if equity <= 0:
             return 1.0
-        return float(self.portfolio.market_value) / equity
+        return float(self.gross_market_value) / equity
+
+    @property
+    def gross_market_value(self) -> Decimal:
+        """Sum of the absolute market value of every open position."""
+        return sum(
+            (abs(position.market_value) for position in self.portfolio.positions.values()),
+            ZERO,
+        )
 
     def market_exposure(self, token_id: str) -> float:
         equity = float(self.portfolio.equity)
@@ -158,9 +170,14 @@ class RiskManager:
                 position.realized_pnl += realized
                 self.portfolio.realized_pnl += realized
                 position.size += size
-                if position.size < 0:
+                if position.size > 0:
+                    # The short was covered and the position flipped to long:
+                    # the new long opens at this fill price (symmetric to the
+                    # SELL branch below).
                     position.avg_price = price
-                elif position.size == 0:
+                elif position.size < 0:
+                    position.avg_price = price
+                else:
                     position.avg_price = ZERO
             self.portfolio.cash -= size * price + fill.fee
         else:
@@ -348,14 +365,18 @@ class RiskManager:
             self._record_block(decision)
             return decision
 
-        projected_exposure_value = self.portfolio.market_value + size * price
-        if side is Side.SELL:
-            position = self.portfolio.positions.get(token_id)
-            if position is not None and position.size > 0:
-                # Closing a long position reduces the exposure.
-                projected_exposure_value = max(
-                    Decimal(0), self.portfolio.market_value - size * price
-                )
+        # Total exposure limit, computed on the gross (absolute) exposure so
+        # that short positions count against the limit just like long ones.
+        gross_value = self.gross_market_value
+        position = self.portfolio.positions.get(token_id)
+        reducing = position is not None and (
+            (side is Side.BUY and position.size < 0) or (side is Side.SELL and position.size > 0)
+        )
+        if reducing:
+            # Closing a position reduces the gross exposure.
+            projected_exposure_value = max(ZERO, gross_value - size * price)
+        else:
+            projected_exposure_value = gross_value + size * price
         exposure_limit = equity * Decimal(str(self.config.max_total_exposure))
         if projected_exposure_value > exposure_limit:
             decision.reject(

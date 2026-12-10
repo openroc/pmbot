@@ -187,20 +187,23 @@ class ExecutionEngine:
     def _build_order(
         self, signal: Signal, *, book: OrderBook | None, reference_price: Decimal | None
     ) -> Order:
-        price = signal.price
-        if price is None and book is not None:
-            price = book.best_ask if signal.action is Action.BUY else book.best_bid
-        if price is None:
-            raise RiskViolation("no_price", "signal has no price and no book is available")
-
-        price = self.guards.round_price(price, signal.token_id)
-
-        if signal.action is Action.CLOSE:
+        reduce_only = signal.action is Action.CLOSE
+        if reduce_only:
             position = self.risk.portfolio.positions.get(signal.token_id)
             size = abs(position.size) if position else Decimal(0)
             side = Side.SELL if (position and position.size > 0) else Side.BUY
+            # A close must be priced on the side that can actually fill: a
+            # long is closed by hitting the bid, a short by lifting the ask.
+            # Using the mid price would rest the order inside the spread and
+            # it would never trade.
+            price = self._close_price(book, side, signal.price)
         else:
             side = Side.BUY if signal.action is Action.BUY else Side.SELL
+            price = signal.price
+            if price is None and book is not None:
+                price = book.best_ask if side is Side.BUY else book.best_bid
+            if price is None:
+                raise RiskViolation("no_price", "signal has no price and no book is available")
             size = self.risk.size_order(
                 side=side,
                 price=price,
@@ -209,6 +212,7 @@ class ExecutionEngine:
                 depth=_visible_depth(book, side),
             )
 
+        price = self.guards.round_price(price, signal.token_id)
         size = size.quantize(Decimal("0.01"), rounding="ROUND_DOWN")
         order = Order(
             token_id=signal.token_id,
@@ -216,9 +220,24 @@ class ExecutionEngine:
             price=price,
             size=size,
             market_id=signal.market_id,
+            reduce_only=reduce_only,
         )
         self.guards.new_client_order_id(order)
         return order
+
+    @staticmethod
+    def _close_price(book: OrderBook | None, side: Side, fallback: Decimal | None) -> Decimal:
+        """Price of a closing order: the touch price of the closing side."""
+        if book is not None:
+            if side is Side.SELL:
+                touch = book.best_bid
+            else:
+                touch = book.best_ask
+            if touch is not None:
+                return touch
+        if fallback is not None:
+            return fallback
+        raise RiskViolation("no_price", "cannot close the position without a price")
 
     def _submit_with_retries(self, order: Order) -> tuple[OrderAck | None, int, str]:
         attempts = 0

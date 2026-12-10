@@ -1,0 +1,463 @@
+# pmbot 代码审查报告（Code Review）
+
+- 审查对象：`pmbot` v1.0.0（commit `861b17f`，tag `v1.0.0`）
+- 仓库：`git@github.com:openroc/pmbot.git`
+- 审查日期：2026-12-10
+- 审查方式：静态通读 + 针对性运行时探针（只读；审查过程未修改任何被审查文件，探针脚本为临时文件并已删除）
+- 结论：**FAIL — 3 个 High、8 个 Medium、13 个 Low**
+
+---
+
+## 1. 范围与方法
+
+### 1.1 已完整通读的文件（48 个）
+
+| 层 | 文件 |
+| --- | --- |
+| 核心 | `models.py`、`errors.py`、`config.py`、`logging_setup.py`、`monitoring.py`、`http.py` |
+| 接口 | `clients/clob.py`、`clients/gamma.py`、`clients/auth.py` |
+| 行情 | `marketdata/collector.py`、`marketdata/recorder.py` |
+| 策略 | `strategy/base.py`、`strategy/strategies.py` |
+| 风控 | `risk/manager.py`、`risk/guards.py` |
+| 执行 | `execution/broker.py`、`execution/engine.py`、`execution/paper.py`、`execution/live.py` |
+| 模拟 | `simulation/synthetic.py`、`simulation/backtest.py`、`simulation/metrics.py` |
+| 编排 | `app.py`、`cli.py` |
+
+同时读取了 `config/config.yaml`、`tests/`（16 个文件）、`docs/`（6 篇）作为交叉验证基准，并对已安装的 `py-clob-client 0.34.6` 做了签名内省（`OrderArgs`、`ClobClient.get_orders/post_order/cancel`）。
+
+### 1.2 验证方法
+
+- 每一条结论都在**当前代码**上复核过调用方、测试与数据流；
+- 高风险结论用一次性探针脚本**实际跑出复现**（脚本位于工作区根目录的 `_review_check*.py`，审查结束后已删除）；
+- 子审查线独立复核了 15 条管道层结论，主审逐条回读源码验证后才并入本报告；
+- 未采用任何"看起来像问题"的猜测项。
+
+### 1.3 环境边界（影响结论的适用范围，非缺陷）
+
+本机**无出网权限**（`clob.polymarket.com` / `gamma-api.polymarket.com` 全部超时，仅阿里云 PyPI 镜像可达）。因此：
+
+- 所有 API 契约结论基于**已安装的 `py-clob-client 0.34.6` 源码**与仓库自身 fixture，**不是**真实交易所响应；
+- 交易所响应的具体字段形状（如 `/book` 的 `timestamp` 单位）**未经真实验证**，相关结论已明确标注；
+- 所有测试仍为全绿（110 passed），说明现有测试**没有覆盖**下面这些路径。
+
+---
+
+## 2. 结论概览
+
+| 严重度 | 数量 | 分布 |
+| --- | --- | --- |
+| **High** | 3 | live 订单生命周期断裂、防御性止损无法平仓、行情录制功能完全失效 |
+| **Medium** | 8 | 仓位翻转成本基准错误、总敞口限制对空头失效、碎屑仓位无法平仓、陈旧行情驱动止损、交易循环非 `PMBotError` 即死、doctor 退出码恒 0、配置文件缺失静默回落默认值、告警风暴 |
+| **Low** | 13 | 零成交被报成"部分成交"、纸面成交 ID 不唯一、指标口径错误、掩码泄露 8 位密钥、未知策略参数被吞、若干配置项形同虚设等 |
+
+**核心判断：传输层（限流/重试/熔断）、CLOB 请求契约、凭据处理与 `Decimal` 资金链路是扎实的；缺陷集中在"接线"层（app / CLI / config / monitoring）与"下单—成交—平仓"的生命周期闭环上。**
+
+---
+
+## 3. High
+
+### H1 — Live 模式无法跟踪、观测或撤销自己的订单
+
+**位置**：`src/pmbot/execution/live.py:71-98`、`src/pmbot/clients/clob.py:253-277`、`src/pmbot/execution/engine.py:247-284`
+
+**缺陷**：内部生成的 `client_order_id`（uuid4）**从未被发送到交易所**。`signing_build_order()` 构造的 `OrderArgs` 只有 `token_id / price / size / side / fee_rate_bps / nonce / expiration / taker` 八个字段，**没有 client order id**（已内省确认）。而 `LiveBroker.cancel_order()` / `get_state()` 却用这个 uuid 去匹配交易所返回的 `clientOrderID`——两者永远不相等。
+
+**复现**（探针，模拟交易所返回签名哈希作为 clientOrderID）：
+
+```
+cancel_order(our_id) returned: True
+  exchange received cancel for: ['our-internal-uuid-1234']   <-- 传错了 ID
+get_state(our_id) -> None                                     <-- 永远查不到状态
+```
+
+**影响**（按严重度递增）：
+
+1. **撤单静默失败**：`PolymarketCLOBClient.cancel_order()` 只在异常时抛出，交易所回"未找到该订单"是正常 HTTP 200 响应 → `LiveBroker.cancel_order()` 返回 `True` → 引擎在 `shutdown()` / 熔断时**以为已撤单，实际订单仍挂在交易所上**。
+2. **成交无法观测**：`get_state()` 恒为 `None` → `_collect_fills()` 拿不到任何 fill；只有 ack 里 `size_matched > 0` 时才会补一个成交。挂单中途成交完全不可见。
+3. **系统自锁**：未成交的 LIVE 订单既不会被 `resolve_open()`（`engine.py:169-170` 只在 MATCHED 时解除），也不会在超时后被撤销（`engine.py:276-283` 的撤销分支因 `time.monotonic() < deadline` 不成立而不触发）。**累计 8 张挂单后 `max_open_orders` 触发，机器人彻底停止交易**，且这 8 张单永远撤不掉。
+4. 现有测试 `tests/test_live_path.py` 用桩客户端返回的 `clientOrderID` 与被测 id 恰好一致，因此掩盖了该缺陷。
+
+**修复方向**：以 ack 返回的 `orderID`（`payload["orderID"]`）作为与交易所关联的主键——`place_order()` 已经拿到了它，只需把 `exchange_order_id` 存进 guard 的挂单登记表，并让 `cancel_order()` / `get_state()` 优先按该 ID 查询；若仍需使用自有 ID，则必须找到交易所支持的传递方式（py-clob-client 的 `nonce` 不是这个用途）。
+
+---
+
+### H2 — 防御性止损用中间价下单，几乎必然挂单不成交，仓位不会被平掉
+
+**位置**：`src/pmbot/risk/manager.py:376-409`（生成 CLOSE 信号）、`src/pmbot/execution/engine.py:187-221`（`_build_order`）
+
+**缺陷**：`stop_loss_signals()` 用 `book.mid` 作为平仓价，`_build_order()` 对 `Action.CLOSE` 直接沿用该价格（只做 tick 取整），**不是用买一价（平多）或卖一价（平空）**。中间价位于买卖价之间，因此这张平仓限价单**不跨价差**，在纸面/回测里变成一张永远挂着的 REST 单。
+
+**复现**（探针：bid 0.39 / ask 0.40，多头 500 股 @0.55，浮亏 −77.5）：
+
+```
+stop signals  : [('CLOSE', '0.395', 'stop loss: unrealised P&L -77.50 exceeds 18.45')]
+order sent    : SELL @ 0.40 x 500.00
+fills         : []
+position after: 500          <-- 仓位原封不动
+```
+
+**影响**：`docs/RISK_CONTROLS.md` 声称的"止损会强制平掉超限仓位"在真实路径上**不成立**——恰恰在下跌行情（买一价已下移）中最容易失效。回测里该单会被立即撤销，仓位长期挂着，浮亏继续扩大，`max_drawdown` 成为唯一实际生效的防线；live 模式里它会变成一张挂在盘口上的卖单，直到价格反弹到中间价才成交。**这正是"止损"最需要生效的场景失效。**
+
+**修复方向**：平仓单的定价应取**可成交方向的一侧**——平多用 `best_bid`、平空用 `best_ask`（或直接用市价/可扫价类型），并在文档中同步说明。
+
+---
+
+### H3 — 行情录制功能在所有出厂路径上从未启用，文档描述的工作流不可用
+
+**位置**：`src/pmbot/app.py:59-107`（`TradingApp.__init__`）、`src/pmbot/app.py:285-292`（`build_app`）、`src/pmbot/cli.py:153-179`（`cmd_paper` / `cmd_live`）
+
+**缺陷**：`MarketDataRecorder` 全仓库只在两处被构造：`cli.py:141`（**回测的读取端**）和 `tests/test_marketdata.py:76`。`TradingApp` 只是**接收**一个 `recorder` 参数（默认 `None`），而 `build_app()` / `cmd_paper()` / `cmd_live()` **从不传入**。
+
+**复现**：`app.recorder is None → True`；用出厂 `config/config.yaml`（`market_data.record: true`）跑 `pmbot paper` 后，配置的 `data/marketdata.sqlite` **根本没有被创建**。
+
+**影响**：
+
+1. `pmbot backtest --db data/marketdata.sqlite` 必然以退出码 2 结束（"no recorded snapshots found"）——`docs/INSTALLATION.md` 描述的"paper → backtest"流程**无法执行**；
+2. `market_data.record`、`market_data.db_path`、`PMBOT_DB_PATH` 三个配置项完全惰性；
+3. **文档失实**：`docs/INSTALLATION.md`（"Paper mode also writes every book it sees to the recorder database"）、`docs/CONFIGURATION.md`、`docs/OPERATIONS.md`（数据文件表）、`docs/ARCHITECTURE.md` 均描述了该行为。
+
+**修复方向**：在 `TradingApp.__init__` / `build_app()` 中，当 `settings.market_data.record` 为真时构造 `MarketDataRecorder(settings.market_data.db_path)`，并让 `setup_collector()` 收到它（`shutdown()` 里的 `recorder.close()` 已经就位）。
+
+---
+
+## 4. Medium
+
+### M1 — BUY 侧仓位翻转后保留旧成本均价（与 SELL 侧不对称）
+
+**位置**：`src/pmbot/risk/manager.py:150-165`
+
+**缺陷**：`apply_fill()` 的 BUY 分支在"平空后反手做多"（`position.size` 由负转正）时**没有更新 `avg_price`**，仍保留空头的旧均价；而 SELL 分支在同样情形下（第 181-183 行 `position.size < 0 → avg_price = price`）**是正确的**。
+
+**复现**（探针：空 10 @0.50，买入 15 @0.40）：
+
+```
+size       : 5      (正确)
+avg_price  : 0.50   (应为 0.40)
+unrealised at mark 0.40: -0.50   (应为 0)
+```
+
+**影响**：反手后新多头的成本基准错误 → 未实现盈亏、止损触发阈值、后续平仓的已实现盈亏全部偏移。`market_headroom()` 对"减仓类"交易允许 `current + cap_shares`，因此**买入足以覆盖空头并反手是可达路径**（策略发出 BUY 且头寸为负时）。
+
+**修复方向**：BUY 分支补上 `position.size > 0 → avg_price = price`（与 SELL 分支对称）。
+
+---
+
+### M2 — 总敞口上限对空头完全失效
+
+**位置**：`src/pmbot/risk/manager.py:113-119`、`src/pmbot/risk/manager.py:351-366`
+
+**缺陷**：`RiskManager.total_exposure` 的文档写的是"Total **absolute** market value"，但实现取的是 `Portfolio.market_value` 的**有符号**和。空头头寸的 `market_value` 为负（`models.py:236-239`），于是净空头时 `total_exposure` 是**负数**，永远小于上限。
+
+**复现**（探针：空 1000 股 @0.50，equity 1000）：
+
+```
+signed market_value: -500.00
+total_exposure     : -0.5      (上限 0.6)
+per-market exposure: 0.5
+```
+
+**影响**：一个名义 500（= 权益的 50%）的空头，对总敞口上限**完全不可见**。单市场上限（25%）仍能兜底，但总敞口可随市场数累积到 N×25%，突破 `max_total_exposure = 60%` 的既定语义。
+
+**修复方向**：`total_exposure` 与 `evaluate()` 中的 `projected_exposure_value` 均按**绝对值**口径计算（多空对称）。
+
+---
+
+### M3 — 小于 `min_order_size` 的残余仓位永远无法平掉
+
+**位置**：`src/pmbot/execution/engine.py:198-201`、`src/pmbot/risk/guards.py:135-138`
+
+**缺陷**：`Action.CLOSE` 的订单量直接取 `abs(position.size)`，随后照常过 `check_size()` 的最小单量校验。
+
+**复现**（探针：残余 3.5 股）：
+
+```
+close order size: 3.50
+ok: False | rule: 'min_order_size' | [min_order_size] size 3.50 below 5
+position after: 3.5        <-- 永久无法平掉
+```
+
+**影响**：一笔 5 股的订单部分成交成 3.5 股后，剩余仓位既平不了也触发不了止损，会一直挂在组合里并影响权益/敞口计算。
+
+**修复方向**：减仓类订单（CLOSE / reduce-only）应豁免最小单量校验——交易所允许 reduce-only 订单低于最小下单量。
+
+---
+
+### M4 — 止损与盯市路径使用已被系统判定为"陈旧"的行情
+
+**位置**：`src/pmbot/app.py:167-172` 对比 `src/pmbot/app.py:190-215`
+
+**缺陷**：策略循环显式调用 `collector.require_fresh()` 跳过陈旧行情，但**止损标记图** `marks` 由 `collector.latest_all()` 无条件构建（`app.py:191-195`），随后用它生成 CLOSE 信号并给该信号定价；`_mark_positions()`（`app.py:209-215`）同样不做新鲜度过滤。
+
+**复现**（探针：60 秒前的行情，`is_stale() == True`）：策略路径已跳过该 token，但 `step()` 仍以**陈旧中间价 0.39** 生成并提交了一张 CLOSE 订单。
+
+**影响**：系统一边拒绝用陈旧价格交易，一边用同一陈旧价格平仓和盯市；权益、回撤、日亏限额也建立在陈旧标记之上。
+
+**修复方向**：`marks` 只取通过 `require_fresh` 的行情；陈旧 token 不触发止损；`_mark_positions()` 不覆写为陈旧中间价。
+
+---
+
+### M5 — 交易循环遇到任何非 `PMBotError` 异常即终止
+
+**位置**：`src/pmbot/app.py:230-251`、`src/pmbot/cli.py:234-247`
+
+**缺陷**：`run()` 只在 `collector.poll_once()` 外包了 `except PMBotError`，而 **`self.step()` 完全无保护**；`cli.main()` 也只捕获 `PMBotError` 与 `KeyboardInterrupt`。
+
+**复现**（探针：客户端抛出 `sqlite3.OperationalError`）：`ESCAPED FROM run(): OperationalError database is locked`（`finally` 里的 `shutdown()` 仍执行，但机器人已死，CLI 会打印 traceback 并以退出码 1 结束）。
+
+**影响**：一次瞬时/意外异常即终止整个交易会话（live 模式下机器人直接下线，而不是降级继续），与 `docs/ARCHITECTURE.md` 中"market_data failures do not kill the loop"的描述矛盾。H3 修好之后，录制器的 sqlite 错误将成为现实触发路径。
+
+**修复方向**：`poll_once()` 与 `step()` 外层均捕获 `Exception`，经 `monitor.record_error()` 记录后继续下一轮。
+
+---
+
+### M6 — `pmbot doctor --offline` 恒返回退出码 0，即使检查失败
+
+**位置**：`src/pmbot/cli.py:52`
+
+**缺陷**：`return 0 if report["ok"] or args.offline else 1`。
+
+**复现**（探针）：报告内容为 `{"name": "credentials", "ok": false}` 且顶层 `"ok": false`，进程退出码却是 **0**。
+
+**影响**：任何以 doctor 退出码作为门禁的 CI / 包装脚本都会看到"绿灯"，而检查实际是失败的。
+
+**修复方向**：改为 `return 0 if report["ok"] else 1`；`--offline` 只应跳过 `clob-api` 这一项（标记为 `skipped`），不应改变其余检查的退出语义。
+
+---
+
+### M7 — 配置文件路径不存在时静默回落到内置默认值
+
+**位置**：`src/pmbot/config.py:262-273`
+
+**缺陷**：`Settings.load()` 只在**显式传入** `path` 时才在文件缺失时抛 `ConfigError`；当路径来自 `PMBOT_CONFIG` 或默认相对路径时，缺失文件会静默得到 `raw = {}` → 全部使用内置默认值。
+
+**复现**（探针：`PMBOT_CONFIG=no/such/config.yaml`）：doctor 报告 `"config", "ok": true, "detail": "mode=paper, bankroll=1000.0"`，**完全没有提到文件缺失**。
+
+**影响**：机器人在操作者意料之外 defaults 下启动（paper 模式、bankroll 1000、无 token、默认风控），且 doctor 还报告配置健康——属于校验绕过。
+
+**修复方向**：解析出的路径（无论来自 env 还是默认值）不存在时抛出 `ConfigError`，至少也要显式告警并指出文件名。
+
+---
+
+### M8 — 告警风暴：越过阈值后每个错误都会再发一次告警与一次 webhook
+
+**位置**：`src/pmbot/monitoring.py:54-68`
+
+**缺陷**：`record_error()` 只要 `window_count >= threshold` 就调用 `raise_alert()`，**没有边沿检测、没有冷却、没有重新武装**。
+
+**复现**（探针：threshold=2）：连续产生 "2 errors"、"3 errors"、"4 errors" 三次告警，每次都尝试一次 webhook 投递。
+
+**影响**：结合 `app.py:171` 的"每个 token 每次轮询记一次 `stale_data`"，2 个 token + 2 秒轮询 ≈ 1 次/秒的持续告警与 webhook POST；`ErrorMonitor._alerts` 列表也会无界增长。
+
+**修复方向**：只在阈值**跨越**时告警（或加冷却/重新武装），并对保留的告警列表设上限。
+
+---
+
+## 5. Low
+
+### L1 — 零成交被报告为"partially filled"
+
+**位置**：`src/pmbot/execution/engine.py:165-166`
+
+`result.ok = bool(fills) and fills[0].size >= order.size`；`result.reason = "" if result.ok else "partially filled"`。当 `fills` 为空时同样是 `"partially filled"`。
+
+**探针实证**：`ok: False | reason: 'partially filled' | fills: []` —— 一张完全没成交的订单被记为"部分成交"。这会掩盖 H2 描述的"挂单不成交"问题，使日志读起来像正常现象。
+
+**修复方向**：区分"无成交"与"部分成交"两种原因。
+
+### L2 — 纸面交易所订单 ID 永远相同
+
+**位置**：`src/pmbot/execution/paper.py:58`、`src/pmbot/execution/paper.py:126`
+
+`self._counter` 初始化为 0 后**从未自增**，所有纸面订单的 `exchange_order_id` 都是 `"paper-0"`。
+
+**探针实证**：`order a exchange id: 'paper-0'` / `order b exchange id: 'paper-0'`。
+
+**影响**：paper 模式下的订单核对与日志无法区分订单（交易所真实模式下不受影响）。**修复方向**：`place_order` 成功后 `self._counter += 1`。
+
+### L3 — `exposure_ratio` 指标口径与名称不符
+
+**位置**：`src/pmbot/simulation/backtest.py:210-216`
+
+`exposure_ratio` 实际统计的是"权益发生变化的步数占比"，而非任何形式的敞口暴露（时间在市比例或平均毛敞口）。
+
+**影响**：仿真报告中的该指标无解释力，可能被误读为风险暴露。**修复方向**：改名为"权益变动步占比"，或改为真正的时间在市比例 / 平均毛敞口。
+
+### L4 — 交易统计器在反手时丢失新开的仓位
+
+**位置**：`src/pmbot/simulation/backtest.py:59-94`
+
+`_TradeTracker.on_fill()` 在反向成交超出原仓位时，只平掉被覆盖的部分，**超出部分形成的新仓位不再被跟踪**。
+
+**探针实证**：买入 10 后卖出 15 → 记录 1 笔交易，被卖出的超出 5 股所形成的空头完全未被统计。
+
+**影响**：回测的胜率/盈亏比等指标在发生反手时低估交易次数。**修复方向**：平仓后若仍有剩余量，用反向开仓的语义继续跟踪。
+
+### L5 — `masked()` 对短密钥泄露 8/13 个字符
+
+**位置**：`src/pmbot/clients/auth.py:51-64`
+
+`f"{value[:4]}...{value[-4:]}" if len(value) > 12 else "***"` —— 长度刚过 12 的密钥会暴露**首尾各 4 位**（13 位密钥泄露 61%），且该输出由 `pmbot doctor` 打印（`app.py:315`），会进入 CI 日志。
+
+**修复方向**：只显示固定长度前缀（不显示后缀），或把阈值提高到远高于真实密钥长度并对短值完全脱敏。
+
+### L6 — 未知策略参数被静默吞掉
+
+**位置**：`src/pmbot/strategy/strategies.py:46`、`src/pmbot/strategy/strategies.py:147`
+
+两个策略构造函数的 `**_ignored: object` 吞掉一切未知参数，而 `strategy.params` 是自由 dict（`config.py:49`），**不经过章节级的未知键校验**。
+
+**影响**：`threshold` 拼成 `threshhold` 之类，机器人以与操作者预期不同的阈值/价差交易且无任何提示——交易系统里的静默行为漂移。**修复方向**：移除 `**_ignored`，按构造签名校验未知参数并抛错。
+
+### L7 — `http.py` 的 `stats["failures"]` 口径错误且无人读取
+
+**位置**：`src/pmbot/http.py:145`、`src/pmbot/http.py:221`
+
+只有传输层异常耗尽重试才自增；HTTP 429/5xx 走 `RateLimitError`/`TransportError` 分支（`http.py:204-209`）时**不自增**。同时全仓库无人读取 `session.stats`。
+
+**影响**：当前无行为影响，但该指标一旦被展示就是误导性的。**修复方向**：对所有失败请求统一自增，并在 doctor / status 中消费 `stats`——或直接删除该计数器。
+
+### L8 — 日志与退避配置在 7 个 CLI 命令中的 5 个上被忽略
+
+**位置**：`src/pmbot/cli.py:237`、`src/pmbot/cli.py:60-65`、`src/pmbot/cli.py:88-93`
+
+`main()` 无条件 `configure_logging(level="INFO")`；只有 `cmd_paper`/`cmd_live` 经由 `build_app()` 重新按配置初始化。`cmd_markets`/`cmd_book` 构造 `ResilientSession` 时也没有传入 `backoff_base_s`/`backoff_max_s`。
+
+**影响**：`monitoring.json_logs`、`PMBOT_LOG_LEVEL`、`network.backoff_*` 对 `doctor|markets|book|simulate|backtest` 五个命令**无效**，这些命令也不写日志文件。**修复方向**：在 `main()` 中统一按 settings 配置日志，并把退避参数传给所有 `ResilientSession`。
+
+### L9 — 两个配置项被声明、被文档化、被校验，却无任何实现
+
+**位置**：`src/pmbot/config.py:110`（`network.data_host`）、`src/pmbot/config.py:219`（`monitoring.heartbeat_interval_s`）
+
+全仓库 grep 只在 config.py 与文档中出现，无读取方、无 data-API 客户端、无心跳任务。
+
+**影响**：两个旋钮暗示存在实际不存在的能力，改动它们毫无效果。**修复方向**：实现，或从配置与文档中移除。
+
+### L10 — 状态输出既漏报 token 又多报持仓
+
+**位置**：`src/pmbot/app.py:270-282`、`src/pmbot/models.py:257-260`
+
+* `status().tokens` 取 `self.settings.token_ids`——当配置用的是 `market_ids` 时（token 在运行时由 `resolve_tokens()` 解析），该字段恒为空，与实际交易对象不符；
+* `status().positions` 取 `len(self.portfolio.positions)`，而 `Portfolio.position()` 会为**每个被触及的 token** 插入 size=0 的占位行（`engine.py:106` 每次执行信号都会调用），因此把零持仓计为持仓。
+
+**影响**：CLI 末尾的 JSON（`cli.py:160, 178`）是运维/监控的主要依据，却同时低报 token、高报持仓。**修复方向**：在 app 上保存解析后的 token 列表；持仓只统计 `size != 0` 的行。
+
+### L11 — `history_window` 未做校验
+
+**位置**：`src/pmbot/config.py:237-255`、`src/pmbot/marketdata/collector.py:43`、`src/pmbot/marketdata/collector.py:108`
+
+`Settings.validate()` 未检查该项。`history_window: 0` → `deque(maxlen=0)` 静默丢弃所有快照 → `MomentumStrategy` 永远返回 "not enough history"；`history_window: -1` → `deque` 构造抛 `ValueError`（**非 `PMBotError`**）→ 结合 M5 直接带 traceback 崩在启动阶段。
+
+**修复方向**：在 `Settings.validate()` 中要求 `history_window >= 2`，并以 `ConfigError` 而非 `ValueError` 报错。
+
+### L12 — `pmbot book` 把 0 值中间价/价差报成 `null`
+
+**位置**：`src/pmbot/cli.py:102-103`
+
+`"mid": str(book.mid) if book.mid else None` —— 用了真值判断而非 `is not None`；`Decimal("0.00")` 为假值。
+
+**影响**：合法的零价簿被输出为 `"mid": null`，下游无法与"无数据"区分。**修复方向**：显式判 `is not None`。
+
+### L13 — 新鲜度以交易所时钟为准，而非本地接收时间
+
+**位置**：`src/pmbot/marketdata/collector.py:64-69`、`src/pmbot/clients/clob.py:53-58`
+
+`age_seconds()` 用 `time.time()*1000 - book.timestamp` 计算年龄，而 `book.timestamp` 来自**交易所 payload 的 `timestamp`**（仅当 payload 无时间戳时才回落到本地 `now_ms`）。collector 从不记录快照的**本地到达时间**。
+
+**影响**：本机时钟落后交易所超过 `max_staleness_s` 时，所有年龄被 `max(0.0, ...)` 钳为 0 → **陈旧数据防护静默失效**；时钟超前时，所有 token 被永久判定为陈旧 → 机器人持续记录 `stale_data` 并停止交易。
+
+**注意**：`/book` 响应中 `timestamp` 的单位（秒/毫秒）本机无法联网核实；无论单位如何，"用外部时钟判定本地新鲜度"这一耦合本身都是需要消除的。
+
+**修复方向**：给每个快照打上本地到达时间戳，用它计算年龄；交易所时间戳仅作为元数据保留。
+
+---
+
+## 6. 已核查且确认无问题的部分
+
+以下行为经过逐条验证，**没有发现问题**，列出以说明本次审查的实际覆盖范围：
+
+**传输层** — 令牌桶的加锁与限速正确（锁内补充/扣减、锁外休眠），支持有界突发；熔断器 `closed → open → half_open → closed` 状态机正确，`record_success()` 清零失败计数，`half_open` 下失败会重新打开并刷新计时；可重试状态码 `408/425/429/500/502/503/504` 正确重试，其他 4xx 立即抛 `ApiError` 且不重试；`Retry-After` 数值可解析、非数值回落指数退避 + 抖动；`requests` 的所有异常都被转成 `TransportError`，**不会有 requests 异常逃逸出 `request()`**。
+
+**CLOB 客户端** — 请求路径与参数符合文档化 REST 契约（`GET /markets`、`/markets/{condition_id}`、`/book?token_id=`、`POST /books` 传 `[{"token_id":…}]`、`/midpoint`、`/spread`、`/price`、`/tick-size`），分页使用 `next_cursor`；`_decimal()` 对 `None`/缺键/字符串数字均有防御；bids/asks 被确定性地重排（买降序、卖升序）；**没有任何不支持的关键字被传给 `py-clob-client`**——`get_orders()`、`get_trades(TradeParams(market=…))`、`cancel(order_id)`、`cancel_orders(ids)`、`post_order(order, orderType)` 与已安装的 0.34.6 签名逐项吻合，`open_only` 是 pmbot 自己的参数、从未转发给库。
+
+**凭据** — 只从环境变量读取，不落盘；无任何位置记录密钥/密文/口令；`AuthError` 的消息不包含密钥材料；L2-only 路径自洽（无签名器时 `create_order` 会失败并抛 `AuthError`）；L1-only 路径会通过交易所派生 L2 凭据。
+
+**行情采集** — 乱序快照防护（`book.timestamp < previous.timestamp` 时跳过）正确；历史窗口有界；所有状态访问受 `RLock` 保护；部分抓取失败时缺失 token 的旧快照保留（并因此正确地表现为陈旧）。
+
+**录制器** — 价格/数量以 `TEXT` 存 `str(Decimal)`，往返**精确无损**；SQLite 同时使用 `check_same_thread=False` 与显式锁、WAL 日志模式、逐次提交；schema 以 `IF NOT EXISTS` 幂等创建；`iter_snapshots` / `iter_fills` 能正确还原 `Decimal`。
+
+**配置** — 未知的**章节**键会被 `ConfigError` 拒绝；布尔值从字符串的强制转换正确（`"false"/"off"/"no"` → `False`）；`mode` 与各风控上限均已校验；强制 `max_staleness_s > poll_interval_s`；环境变量覆盖发生在 YAML 合并**之后**、校验**之前**，因此 `PMBOT_MODE`/`PMBOT_BANKROLL`/`PMBOT_LOG_*`/`PMBOT_DB_PATH`/`POLYMARKET_PROXY`/`PMBOT_ALERT_WEBHOOK` 确实生效。
+
+**模型** — 资金链路全程 `Decimal`（`Portfolio`/`Position`/`Order`/`Fill`/`Order.notional`），浮点只出现在展示与元数据中；除零均有防护（`imbalance()` 空簿、`_sweep()` size=0 → `None`、mid/spread 单边缺失 → `None`）；`Portfolio.position()` 返回活对象，外部修改可见。
+
+**策略** — 相同输入下完全确定；动量策略的收益率窗口正确（`app.step()` 传入的历史**已包含当前簿**，故 `mids[-1]` 是当下、`mids[-1-lookback]` 是 N 轮之前）；价差/深度/阈值三道闸门均在产生信号之前；`_round()` 保证价格落在 tick 网格上。
+
+**应用与 CLI** — `shutdown()` 在 `finally` 中撤销挂单、关闭录制器与会话；`main()` 的退出码语义清晰（0 正常、1 `PMBotError`、2 回测无数据、3 live 未确认、130 Ctrl+C）；JSON 输出用 `default=str`，`Decimal` 不会序列化失败；`cmd_live` 无 `--yes` 拒绝启动。
+
+**监控** — 滑动窗口剪枝正确（过期事件被丢弃，窗口计数与快照一致）；计数器按类别分类；`on_alert` 回调被隔离，不会因回调抛错而影响主流程。
+
+---
+
+## 7. 建议的修复顺序
+
+| 优先级 | 条目 | 理由 |
+| --- | --- | --- |
+| 1 | **H1** | live 模式当前无法自持：挂单撤不掉、成交看不见、8 单后自锁 |
+| 2 | **H2** | 唯一能限制单笔亏损的机制在真实路径上不生效 |
+| 3 | **H3** | 文档承诺的能力完全不存在，且直接阻断 paper→backtest 工作流 |
+| 4 | **M1 / M2 / M3** | 风控口径错误（成本基准、空头敞口、碎屑仓位） |
+| 5 | **M4 / M5 / M7** | 陈旧数据与异常处理会让机器人在真实故障中做出错误决策或直接下线 |
+| 6 | **M6 / M8** | 运维可观测性失真（退出码、告警风暴） |
+| 7 | **L1–L13** | 可观测性、指标口径与配置一致性 |
+
+修复 H1–H3 与 M1–M3 后，`scripts/verify.py` 应当能覆盖这些回归路径；建议为每条 High/Medium 补一条针对性测试（当前 110 条测试**没有一条**能捕获它们）。
+
+---
+
+## 8. 本次审查未覆盖的范围
+
+- **真实交易所行为**：真实 `/book` 响应字段与单位、真实下单/撤单返回结构、真实撮合与手续费模型（本机无出网权限）。
+- **多线程/多账户并发**：系统当前为单线程循环设计，未做并发压测。
+- **策略有效性**：回测收益不是本次审查的对象，也不构成任何有效性结论。
+- **依赖库自身缺陷**：`py-clob-client` / `requests` 内部实现未审查，仅核对了被使用的公开 API 签名。
+
+---
+
+## 9. 修复记录（High + Medium）
+
+本节记录针对第 3–5 节所列 **3 个 High（H1–H3）与 8 个 Medium（M1–M8）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在 `tests/test_regressions.py`（新增 18 条）。**13 个 Low 项本次未改动**。
+
+验证方式：`git stash push -- src` 暂时回退源码改动运行新测试 → 18 条中 **16 条失败**（另 2 条为守护栏用例，前后均通过）→ `git stash pop` 恢复后 **18/18 通过**；全量套件 **128 passed**（110 原有 + 18 新增）。
+
+| 条目 | 处置 | 主要改动位置 | 回归测试 |
+| --- | --- | --- | --- |
+| **H1** | LiveBroker 建立 `_exchange_ids` / `_order_meta` 登记表，以交易所返回的 `orderID` 为唯一关联主键；撤单先经 `_exchange_id_for()` 解析（内部映射 → `clientOrderID` 匹配 → `orderID` 直接匹配），解析不到返回 `False` 而非假成功；`get_state` 用交易所 ID 匹配并从 `associate_trades` 构造 `Fill`；CLOB 客户端 `cancel_order` 遇到非空 `not_canceled` 抛 `OrderNotFoundError` | `execution/live.py`、`clients/clob.py` | 3 条 |
+| **H2** | `_build_order` 对 `CLOSE` 先定方向与数量，价格改由静态方法 `_close_price(book, side, fallback)` 取**可成交侧**：平多用 `best_bid`、平空用 `best_ask`，无盘口才回退信号价 | `execution/engine.py` | 2 条 |
+| **H3** | `TradingApp.__init__` 在 `settings.market_data.record` 为真且未注入 recorder 时构造 `MarketDataRecorder(settings.market_data.db_path)`（新增静态方法 `_build_recorder`，失败仅记 ERROR 不阻塞交易），`setup_collector` 原有接线即生效 | `app.py` | 1 条 |
+| **M1** | `apply_fill` 的 BUY 分支补 `position.size > 0 → avg_price = price`，与 SELL 侧对称（修正仓位翻转后的成本基准） | `risk/manager.py` | 1 条 |
+| **M2** | 新增 `gross_market_value`（绝对值口径）；`total_exposure` 改用毛敞口/权益；`evaluate()` 的 `projected_exposure_value`：减仓单按 `gross - size*price`（下限 0），其余按 `gross + size*price` | `risk/manager.py` | 2 条 |
+| **M3** | `check_size` 对 `order.reduce_only` 豁免 `min_order_size`（`max_order_size` 仍生效）；`_build_order` 对 CLOSE 订单置 `reduce_only=True` | `risk/guards.py`、`execution/engine.py` | 2 条 |
+| **M4** | `step()` 先筛出通过 `require_fresh` 的 `fresh` 字典，策略循环、止损 `marks`、止损下单全部只用 fresh 行情；`_mark_positions(fresh)` 不再被陈旧中间价覆写 | `app.py` | 1 条 |
+| **M5** | `run()` 对 `poll_once()` 与 `step()` 均捕获 `Exception` → `monitor.record_error("market_data"/"trading_loop")` 后继续下一轮；`cli.main()` 增加兜底 `except Exception` → 打印 `error: ...`、退出码 1（不再抛 traceback） | `app.py`、`cli.py` | 1 条 |
+| **M6** | `cmd_doctor` 改为 `return 0 if report["ok"] else 1`；`doctor()` 新增 `skipped` 标记，`--offline` 只把 `clob-api` 记为 `{"ok": true, "skipped": true}`，不改变其余检查的退出语义 | `cli.py`、`app.py` | 1 条 |
+| **M7** | `Settings.load()` 对任何来源（显式 path / `PMBOT_CONFIG` / 默认路径）文件缺失一律抛 `ConfigError`；新增 `config_path` 字段（`init=False`），`_merge_env` 的 `top_fields` 排除 `init=False` 字段；doctor 的 config 明细加入 `source=` | `config.py` | 2 条 |
+| **M8** | `record_error` 改为**阈值跨越才告警**（新增 `_alerted` 边沿检测，窗口回落或 `record_success()` 即重新武装），被抑制次数记入 `suppressed_alerts`；`_alerts` 列表上限 `max_alerts=200`；`snapshot()` 增加 `suppressed_alerts` | `monitoring.py` | 2 条 |
+
+### 修复后的验证证据
+
+`scripts/verify.py`（退出码 0）：
+
+- 测试套件：**128 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 18/18 通过）；
+- 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；
+- 确定性检查：同种子连跑两次输出一致（sha256[:16] = `877912bebb1c1d22`）；
+- 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。
+
+### 修复后仍然存在的边界
+
+- **无出网权限**：修复后的 live 路径仍只能靠桩客户端（`ExchangeDouble` 等）覆盖，**真实交易所响应未经本机验证**。H1 的交易所侧行为（`orderID` 与 `clientOrderID` 的实际形状、`not_canceled` 的确切结构）仍需在有网环境用小额度实盘复核。
+- 第 8 节列出的未覆盖范围（真实撮合与手续费模型、真实 `/book` 字段单位、多线程并发）**不在本次修复目标内**，状态不变。
+- 13 个 Low 项未修复，其中包含"零成交被报成部分成交""纸面成交 ID 不唯一""掩码泄露 8 位密钥"等，建议后续单独排期。
+
+---
+
+*报告生成于 commit `861b17f`（tag `v1.0.0`）。审查为只读操作，未修改任何被审查源文件。*
+*第 9 节（修复记录）随修复提交一并追加。*

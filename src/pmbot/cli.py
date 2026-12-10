@@ -49,7 +49,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     settings = _settings(args)
     report = doctor(settings, check_network=not args.offline)
     _print_json(report)
-    return 0 if report["ok"] or args.offline else 1
+    # --offline only skips the connectivity check; a failed check still has
+    # to produce a non-zero exit code.
+    return 0 if report["ok"] else 1
 
 
 def cmd_markets(args: argparse.Namespace) -> int:
@@ -244,6 +246,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return 130
+    except Exception as exc:  # noqa: BLE001 - report, do not dump a traceback
+        logger.exception("unexpected failure in %s", getattr(args, "command", "?"))
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

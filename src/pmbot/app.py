@@ -74,6 +74,8 @@ class TradingApp:
         )
         self.strategy = strategy or create_strategy(settings.strategy.name, settings.strategy.params)
         self.recorder = recorder
+        if self.recorder is None and settings.market_data.record:
+            self.recorder = self._build_recorder(settings.market_data.db_path)
         self.session = ResilientSession(
             timeout_s=settings.network.request_timeout_s,
             max_retries=settings.network.max_retries,
@@ -108,6 +110,15 @@ class TradingApp:
         self._last_error = ""
 
     # -- construction -------------------------------------------------------
+    @staticmethod
+    def _build_recorder(db_path: str) -> MarketDataRecorder | None:
+        """Open the market-data recorder (best effort - recording is not critical)."""
+        try:
+            return MarketDataRecorder(db_path)
+        except Exception as exc:  # noqa: BLE001 - never prevent trading
+            logger.error("could not open the market-data recorder at %s: %s", db_path, exc)
+            return None
+
     def _build_broker(self) -> Broker:
         if self.settings.is_live:
             credentials = Credentials.from_env()
@@ -163,13 +174,18 @@ class TradingApp:
         results = []
         if self.collector is None:
             return results
-        traded: set[str] = set()
+        # Only fresh books may be traded on, marked or stopped out on.
+        fresh: dict[str, OrderBook] = {}
         for token_id, book in self.collector.latest_all().items():
             try:
                 self.collector.require_fresh(token_id)
             except PMBotError as exc:
                 self.monitor.record_error("stale_data", str(exc))
                 continue
+            fresh[token_id] = book
+
+        traded: set[str] = set()
+        for token_id, book in fresh.items():
             context = StrategyContext(
                 book=book,
                 portfolio=self.portfolio,
@@ -190,27 +206,32 @@ class TradingApp:
         # Defensive stops: flatten positions whose loss exceeds the limit.
         marks = {
             token_id: book.mid
-            for token_id, book in self.collector.latest_all().items()
+            for token_id, book in fresh.items()
             if book.mid is not None
         }
         for stop_signal in self.risk.stop_loss_signals(marks):
             if stop_signal.token_id in traded:
                 continue
-            result = self.engine.execute(stop_signal, book=self.collector.latest(stop_signal.token_id))
+            book = fresh.get(stop_signal.token_id)
+            if book is None:
+                continue
+            result = self.engine.execute(stop_signal, book=book)
             results.append(result)
             if result.ok:
                 logger.warning("stop-loss executed for %s", stop_signal.token_id[:12])
             else:
                 logger.warning("stop-loss not executed (%s): %s", result.rule, result.reason)
 
-        self._mark_positions()
+        self._mark_positions(fresh)
         return results
 
-    def _mark_positions(self) -> None:
+    def _mark_positions(self, fresh: dict[str, OrderBook] | None = None) -> None:
+        """Mark open positions with the latest *fresh* mid price."""
         if self.collector is None:
             return
+        books = fresh if fresh is not None else self.collector.latest_all()
         for token_id, position in self.portfolio.positions.items():
-            book = self.collector.latest(token_id)
+            book = books.get(token_id)
             if book is not None and book.mid is not None:
                 position.last_mark = book.mid
 
@@ -241,7 +262,22 @@ class TradingApp:
                     self._stop.wait(self.settings.market_data.poll_interval_s)
                     iterations += 1
                     continue
-                self.step()
+                except Exception as exc:  # noqa: BLE001 - a hiccup must not kill the bot
+                    self._last_error = str(exc)
+                    self.monitor.record_error("market_data", str(exc))
+                    logger.exception("market data poll failed")
+                    self._stop.wait(self.settings.market_data.poll_interval_s)
+                    iterations += 1
+                    continue
+                try:
+                    self.step()
+                except Exception as exc:  # noqa: BLE001 - keep trading after a failure
+                    self._last_error = str(exc)
+                    self.monitor.record_error("trading_loop", str(exc))
+                    logger.exception("trading iteration failed")
+                    self._stop.wait(self.settings.market_data.poll_interval_s)
+                    iterations += 1
+                    continue
                 iterations += 1
                 self._stop.wait(self.settings.market_data.poll_interval_s)
         except KeyboardInterrupt:
@@ -298,12 +334,16 @@ def doctor(settings: Settings, *, check_network: bool = True) -> dict[str, Any]:
 
     report: dict[str, Any] = {"checks": [], "ok": True}
 
-    def add(name: str, ok: bool, detail: str) -> None:
-        report["checks"].append({"name": name, "ok": ok, "detail": detail})
+    def add(name: str, ok: bool, detail: str, *, skipped: bool = False) -> None:
+        entry: dict[str, Any] = {"name": name, "ok": ok, "detail": detail}
+        if skipped:
+            entry["skipped"] = True
+        report["checks"].append(entry)
         if not ok:
             report["ok"] = False
 
-    add("config", True, f"mode={settings.mode}, bankroll={settings.risk.bankroll}")
+    source = settings.config_path or "built-in defaults"
+    add("config", True, f"mode={settings.mode}, bankroll={settings.risk.bankroll}, source={source}")
     add(
         "risk-limits",
         settings.risk.validate() is None,
@@ -333,6 +373,10 @@ def doctor(settings: Settings, *, check_network: bool = True) -> dict[str, Any]:
             add("clob-api", True, f"reachable, {len(found)} market(s) returned")
         except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
             add("clob-api", False, f"unreachable: {exc}")
+    else:
+        # --offline only skips this one check; it does not change the exit
+        # semantics of the remaining checks.
+        add("clob-api", True, "skipped (--offline)", skipped=True)
     return report
 
 

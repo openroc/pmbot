@@ -232,6 +232,9 @@ class Settings:
     risk: RiskConfig = field(default_factory=RiskConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
+    # Path of the configuration file the settings were loaded from (empty
+    # when the settings were built in memory).
+    config_path: str = field(default="", init=False)
 
     # -- validation --------------------------------------------------------
     def validate(self) -> "Settings":
@@ -261,15 +264,20 @@ class Settings:
     # -- loading -----------------------------------------------------------
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Settings":
-        """Load settings from YAML (if present) plus environment overrides."""
+        """Load settings from YAML plus environment overrides.
+
+        A missing configuration file is always an error - whether the path
+        was passed explicitly, came from ``PMBOT_CONFIG`` or is the default.
+        Silently falling back to the built-in defaults would start the bot
+        with limits and a bankroll the operator never asked for.
+        """
         cfg_path = Path(path or os.environ.get("PMBOT_CONFIG", DEFAULT_CONFIG_PATH))
-        raw: dict[str, Any] = {}
-        if cfg_path.exists():
-            raw = _read_yaml(cfg_path)
-        elif path is not None:
+        if not cfg_path.exists():
             raise ConfigError(f"configuration file not found: {cfg_path}")
+        raw = _read_yaml(cfg_path)
 
         settings = _merge_env(raw)
+        settings.config_path = str(cfg_path)
         return cls.validate(settings)  # type: ignore[arg-type]
 
 
@@ -298,7 +306,7 @@ def _merge_env(raw: dict[str, Any]) -> Settings:
         "monitoring": MonitoringConfig,
     }
     kwargs: dict[str, Any] = {}
-    top_fields = {f.name for f in fields(Settings)}
+    top_fields = {f.name for f in fields(Settings) if f.init}
     for key, value in data.items():
         if key in sections:
             kwargs[key] = build_dataclass(sections[key], value)

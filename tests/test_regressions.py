@@ -1,0 +1,449 @@
+"""Regression tests for the defects found in ``CODE_REVIEW.md``.
+
+Every test in this file reproduces one reported defect (H1-H3, M1-M8) and
+fails on the pre-fix code.  The comments above each test name the defect and
+describe the broken behaviour that is now prevented.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from decimal import Decimal
+
+import pytest
+
+from pmbot.app import TradingApp
+from pmbot.cli import main
+from pmbot.clients.clob import PolymarketCLOBClient
+from pmbot.config import RiskConfig, Settings
+from pmbot.errors import ConfigError, RiskViolation
+from pmbot.execution.broker import Broker, OrderAck, OrderState
+from pmbot.execution.engine import ExecutionEngine
+from pmbot.execution.live import LiveBroker
+from pmbot.models import Fill, Order, OrderStatus, Portfolio, Side
+from pmbot.monitoring import ErrorMonitor
+from pmbot.risk.guards import GuardConfig, GuardSet
+from pmbot.risk.manager import RiskManager
+from pmbot.strategy.base import Action, Signal
+
+from .conftest import make_book
+from .test_app import FakeClient
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+class _NoHttp:
+    """HTTP double that must never be called in these tests."""
+
+    def get(self, *args, **kwargs):  # pragma: no cover
+        raise AssertionError("unexpected HTTP call")
+
+    def post(self, *args, **kwargs):  # pragma: no cover
+        raise AssertionError("unexpected HTTP call")
+
+
+class ExchangeDouble:
+    """Mimics ``py_clob_client.ClobClient`` with *foreign* exchange ids.
+
+    The exchange generates its own ``clientOrderID`` (a signature hash) that
+    pmbot can never know - this is what the real CLOB does.
+    """
+
+    def __init__(self, order_id: str = "0xEXCHANGE1"):
+        self.order_id = order_id
+        self.cancelled: list[str] = []
+        self.posted: list[object] = []
+        self.orders: list[dict] = [
+            {
+                "orderID": order_id,
+                "clientOrderID": "0xsignaturehash",
+                "status": "LIVE",
+                "size_matched": "0",
+                "associate_trades": [],
+            }
+        ]
+
+    def create_order(self, args):
+        return args
+
+    def post_order(self, signed_order, order_type="GTC"):
+        self.posted.append(signed_order)
+        return {
+            "success": True,
+            "orderID": self.order_id,
+            "status": "LIVE",
+            "statuses": ["LIVE"],
+            "size_matched": "0",
+        }
+
+    def cancel(self, order_id):
+        self.cancelled.append(order_id)
+        return {"canceled": [order_id]}
+
+    def cancel_orders(self, order_ids):
+        self.cancelled.extend(order_ids)
+        return {"canceled": list(order_ids)}
+
+    def get_orders(self, params=None, next_cursor="MA=="):
+        return list(self.orders)
+
+    def get_trades(self, params=None, next_cursor="MA=="):
+        return []
+
+
+class CaptureBroker(Broker):
+    """Broker that records the orders it receives and fills them completely."""
+
+    name = "capture"
+
+    def __init__(self) -> None:
+        self.orders: list[Order] = []
+
+    def place_order(self, order: Order) -> OrderAck:
+        self.orders.append(order)
+        return OrderAck(
+            client_order_id=order.client_order_id,
+            exchange_order_id="EX-1",
+            status=OrderStatus.MATCHED,
+            filled_size=order.size,
+            avg_price=order.price,
+            accepted=True,
+        )
+
+    def cancel_order(self, client_order_id: str) -> bool:
+        return True
+
+    def get_state(self, client_order_id: str) -> OrderState | None:
+        return None
+
+
+def build_engine(broker: Broker, settings: Settings) -> ExecutionEngine:
+    portfolio = Portfolio(cash=Decimal(str(settings.risk.bankroll)))
+    risk = RiskManager(settings.risk, portfolio, clock=lambda: 1_700_000_000.0)
+    guards = GuardSet(
+        GuardConfig(
+            tick_size=Decimal(str(settings.execution.price_tick)),
+            min_size=Decimal(str(settings.risk.min_order_size)),
+            max_size=Decimal(str(settings.risk.max_order_size)),
+            max_price_deviation=Decimal(str(settings.risk.max_price_deviation)),
+            duplicate_window_s=settings.execution.duplicate_window_s,
+        ),
+        clock=lambda: 1_700_000_000.0,
+    )
+    engine = ExecutionEngine(broker, risk, guards, ErrorMonitor(), settings, sleep=lambda _s: None)
+    return engine
+
+
+# ---------------------------------------------------------------------------
+# H1 - live orders cannot be tracked, observed or cancelled
+# ---------------------------------------------------------------------------
+def test_h1_cancel_uses_the_exchange_order_id():
+    """Before the fix the internal uuid was sent to the exchange as order id."""
+    trading = ExchangeDouble()
+    client = PolymarketCLOBClient("https://clob.test", _NoHttp(), trading_client=trading)
+    broker = LiveBroker(client)
+    order = Order(
+        token_id="TOK",
+        side=Side.BUY,
+        price=Decimal("0.51"),
+        size=Decimal("10"),
+        client_order_id="internal-uuid-1234",
+    )
+    ack = broker.place_order(order)
+    assert ack.exchange_order_id == "0xEXCHANGE1"
+
+    assert broker.cancel_order("internal-uuid-1234") is True
+    assert trading.cancelled == ["0xEXCHANGE1"]
+    assert "internal-uuid-1234" not in trading.cancelled
+
+
+def test_h1_state_is_found_through_the_exchange_order_id():
+    """Before the fix ``get_state`` always returned ``None``."""
+    trading = ExchangeDouble()
+    client = PolymarketCLOBClient("https://clob.test", _NoHttp(), trading_client=trading)
+    broker = LiveBroker(client)
+    order = Order(
+        token_id="TOK",
+        side=Side.BUY,
+        price=Decimal("0.51"),
+        size=Decimal("10"),
+        client_order_id="internal-uuid-1234",
+    )
+    broker.place_order(order)
+    state = broker.get_state("internal-uuid-1234")
+    assert state is not None
+    assert state.status is OrderStatus.LIVE
+
+
+def test_h1_unknown_order_is_not_reported_as_cancelled():
+    """Before the fix an unknown id was cancelled anyway and reported as success."""
+    trading = ExchangeDouble()
+    client = PolymarketCLOBClient("https://clob.test", _NoHttp(), trading_client=trading)
+    broker = LiveBroker(client)
+    assert broker.cancel_order("never-placed") is False
+    assert trading.cancelled == []
+
+
+# ---------------------------------------------------------------------------
+# H2 - the defensive stop is priced at the mid and never fills
+# ---------------------------------------------------------------------------
+def test_h2_close_order_is_priced_at_the_bid(settings):
+    """Before the fix the close was priced at the mid (0.40) and rested."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("500")
+    position.avg_price = Decimal("0.55")
+
+    book = make_book("TOK", bid="0.39", ask="0.40", bid_size="500", ask_size="500")
+    signal = Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.395"))
+    result = engine.execute(signal, book=book)
+
+    assert result.ok
+    order = broker.orders[-1]
+    assert order.side is Side.SELL
+    # A long is closed by hitting the bid, never by resting inside the spread.
+    assert order.price == Decimal("0.39")
+
+
+def test_h2_short_is_closed_by_lifting_the_ask(settings):
+    """Before the fix a short was closed at the mid instead of the ask."""
+    settings.risk.max_daily_loss = 0.9
+    settings.risk.max_drawdown = 0.9
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("-500")
+    position.avg_price = Decimal("0.45")
+
+    book = make_book("TOK", bid="0.38", ask="0.40", bid_size="500", ask_size="500")
+    signal = Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.39"))
+    result = engine.execute(signal, book=book)
+
+    assert result.ok
+    order = broker.orders[-1]
+    assert order.side is Side.BUY
+    # A short is closed by lifting the ask, never by resting inside the spread.
+    assert order.price == Decimal("0.40")
+
+
+# ---------------------------------------------------------------------------
+# H3 - the market-data recorder is never enabled
+# ---------------------------------------------------------------------------
+def test_h3_recorder_is_created_and_filled(tmp_path, settings):
+    """Before the fix no recorder was constructed and no database was written."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = True
+    settings.market_data.db_path = str(tmp_path / "marketdata.sqlite")
+
+    app = TradingApp(settings, client=FakeClient([make_book("TOK")]))
+    assert app.recorder is not None
+
+    app.run(duration_s=0.2, max_iterations=2)
+    assert (tmp_path / "marketdata.sqlite").exists()
+    with sqlite3.connect(tmp_path / "marketdata.sqlite") as conn:
+        rows = conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
+    assert rows >= 1
+
+
+# ---------------------------------------------------------------------------
+# M1 - a BUY that flips a short keeps the old cost basis
+# ---------------------------------------------------------------------------
+def test_m1_buy_flip_resets_the_average_price():
+    """Before the fix the flipped long kept the short's average price (0.50)."""
+    manager = RiskManager(RiskConfig(bankroll=1000.0), Portfolio(cash=Decimal("1000")))
+    manager.apply_fill(
+        Fill(order_client_id="1", token_id="TOK", side=Side.SELL, price=Decimal("0.50"), size=Decimal("10"))
+    )
+    manager.apply_fill(
+        Fill(order_client_id="2", token_id="TOK", side=Side.BUY, price=Decimal("0.40"), size=Decimal("15"))
+    )
+    position = manager.portfolio.positions["TOK"]
+    assert position.size == Decimal("5")
+    assert position.avg_price == Decimal("0.40")
+    position.last_mark = Decimal("0.40")
+    assert position.unrealized_pnl == Decimal("0")
+
+
+# ---------------------------------------------------------------------------
+# M2 - the total exposure limit is blind to short positions
+# ---------------------------------------------------------------------------
+def _short_manager() -> RiskManager:
+    portfolio = Portfolio(cash=Decimal("1000"))
+    manager = RiskManager(RiskConfig(bankroll=1000.0, max_total_exposure=0.60), portfolio)
+    manager.apply_fill(
+        Fill(order_client_id="1", token_id="TOK", side=Side.SELL, price=Decimal("0.50"), size=Decimal("1000"))
+    )
+    portfolio.position("TOK").last_mark = Decimal("0.50")
+    return manager
+
+
+def test_m2_total_exposure_is_absolute_for_shorts():
+    """Before the fix a net short produced a *negative* exposure."""
+    manager = _short_manager()
+    assert manager.portfolio.market_value == Decimal("-500.00")
+    assert manager.total_exposure == pytest.approx(0.5)
+    assert manager.total_exposure > 0
+
+
+def test_m2_total_exposure_limit_blocks_a_new_long_next_to_a_short():
+    """Before the fix the signed value let the short slip past the limit."""
+    manager = _short_manager()
+    # A new position in another market must not hide behind the negative
+    # market value of the short.
+    decision = manager.evaluate(
+        side=Side.BUY, price=Decimal("0.50"), token_id="TOK2", size=Decimal("300")
+    )
+    assert not decision.approved
+    assert decision.rule == "max_total_exposure"
+
+
+# ---------------------------------------------------------------------------
+# M3 - a dust position can never be closed
+# ---------------------------------------------------------------------------
+def test_m3_dust_position_can_be_closed(settings):
+    """Before the fix the close was rejected by the min_order_size guard."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("3.5")
+    position.avg_price = Decimal("0.50")
+
+    book = make_book("TOK", bid="0.49", ask="0.51")
+    signal = Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.50"))
+    result = engine.execute(signal, book=book)
+
+    assert result.ok
+    assert broker.orders[-1].size == Decimal("3.50")
+
+
+def test_m3_minimum_size_still_applies_to_regular_orders(settings):
+    """The exemption only applies to reduce-only orders."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    order = Order(
+        token_id="TOK", side=Side.BUY, price=Decimal("0.51"), size=Decimal("1"),
+        client_order_id="tiny",
+    )
+    with pytest.raises(RiskViolation) as excinfo:
+        engine.guards.validate(order)
+    assert excinfo.value.rule == "min_order_size"
+    assert broker.orders == []
+
+
+# ---------------------------------------------------------------------------
+# M4 - stale market data drives the stop-loss
+# ---------------------------------------------------------------------------
+def test_m4_stale_book_does_not_trigger_a_stop_loss(settings):
+    """Before the fix a 60 second old book still produced a CLOSE order."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.max_staleness_s = 5.0
+
+    old_ts = int(time.time() * 1000) - 60_000
+    book = make_book("TOK", bid="0.39", ask="0.40", timestamp=old_ts)
+    app = TradingApp(settings, client=FakeClient([book]))
+
+    position = app.portfolio.position("TOK")
+    position.size = Decimal("500")
+    position.avg_price = Decimal("0.55")
+
+    collector = app.setup_collector(["TOK"])
+    collector.poll_once()
+
+    results = app.step()
+    assert results == []
+    assert app.engine.stats["submitted"] == 0
+    # The position is not marked with the stale mid price either.
+    assert position.last_mark is None
+
+
+# ---------------------------------------------------------------------------
+# M5 - any unexpected exception kills the trading loop
+# ---------------------------------------------------------------------------
+def test_m5_unexpected_exception_does_not_kill_the_loop(settings, monkeypatch):
+    """Before the fix the exception escaped ``run()`` and the bot died."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.poll_interval_s = 0.0
+
+    app = TradingApp(settings, client=FakeClient([make_book("TOK")]))
+    calls = {"n": 0}
+
+    def boom():
+        calls["n"] += 1
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(app, "step", boom)
+    app.run(duration_s=5, max_iterations=3)
+
+    assert calls["n"] == 3
+    assert app.monitor.snapshot()["counters"]["trading_loop"] == 3
+
+
+# ---------------------------------------------------------------------------
+# M6 - `doctor --offline` always exits with 0
+# ---------------------------------------------------------------------------
+def test_m6_doctor_offline_exit_code_is_nonzero_on_failure(monkeypatch, capsys):
+    """Before the fix the exit code was 0 even though the report said ok=false."""
+    for var in (
+        "POLYMARKET_PRIVATE_KEY",
+        "POLYMARKET_API_KEY",
+        "POLYMARKET_API_SECRET",
+        "POLYMARKET_API_PASSPHRASE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    exit_code = main(["--config", "config/config.yaml", "doctor", "--offline"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["ok"] is False
+    assert exit_code == 1
+    skipped = [c for c in payload["checks"] if c["name"] == "clob-api"]
+    assert skipped and skipped[0].get("skipped") is True
+
+
+# ---------------------------------------------------------------------------
+# M7 - a missing configuration file silently falls back to the defaults
+# ---------------------------------------------------------------------------
+def test_m7_missing_config_from_the_environment_is_an_error(monkeypatch):
+    """Before the fix the missing file produced the built-in defaults."""
+    monkeypatch.setenv("PMBOT_CONFIG", "no/such/config.yaml")
+    with pytest.raises(ConfigError):
+        Settings.load()
+
+
+def test_m7_missing_default_config_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.delenv("PMBOT_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ConfigError):
+        Settings.load()
+
+
+# ---------------------------------------------------------------------------
+# M8 - every error above the threshold raises a new alert
+# ---------------------------------------------------------------------------
+def test_m8_alert_is_raised_once_per_threshold_crossing():
+    """Before the fix four errors produced four alerts and four webhooks."""
+    alerts = []
+    monitor = ErrorMonitor(threshold=2, window_s=60, on_alert=alerts.append)
+    for i in range(5):
+        monitor.record_error("api", str(i))
+    assert len(alerts) == 1
+    assert monitor.suppressed_alerts == 3
+
+
+def test_m8_alert_is_rearmed_after_the_window_drains():
+    alerts = []
+    monitor = ErrorMonitor(threshold=2, window_s=60, on_alert=alerts.append)
+    monitor.record_error("api", "1")
+    monitor.record_error("api", "2")
+    monitor.record_success()
+    monitor.record_error("api", "3")
+    monitor.record_error("api", "4")
+    assert len(alerts) == 2

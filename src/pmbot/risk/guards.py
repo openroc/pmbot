@@ -133,7 +133,10 @@ class GuardSet:
                 )
 
     def check_size(self, order: Order) -> None:
-        if order.size < self.config.min_size:
+        # A reduce-only order (closing a residual position) is exempt from the
+        # minimum size: a dust position left over by a partial fill would
+        # otherwise never be closable.
+        if not order.reduce_only and order.size < self.config.min_size:
             raise RiskViolation("min_order_size", f"size {order.size} below {self.config.min_size}")
         if order.size > self.config.max_size:
             raise RiskViolation("max_order_size", f"size {order.size} above {self.config.max_size}")

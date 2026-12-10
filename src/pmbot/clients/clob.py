@@ -199,10 +199,21 @@ class PolymarketCLOBClient:
         return _as_dict(response)
 
     def cancel_order(self, order_id: str) -> dict[str, Any]:
-        """Cancel a single open order by exchange id."""
+        """Cancel a single open order by exchange id.
+
+        The CLOB answers a cancel for an unknown order with HTTP 200 and a
+        ``not_canceled`` payload, so the response has to be inspected: a
+        silent "not canceled" would make the bot believe the order is gone.
+        """
         trading = self._require_trading()
         response = trading.cancel(order_id)
-        return _as_dict(response)
+        payload = _as_dict(response)
+        not_canceled = payload.get("not_canceled")
+        if not_canceled:
+            raise OrderNotFoundError(
+                f"order {order_id} was not cancelled by the exchange: {not_canceled}"
+            )
+        return payload
 
     def cancel_orders(self, order_ids: list[str]) -> dict[str, Any]:
         """Cancel several orders in one call."""
