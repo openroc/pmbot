@@ -25,7 +25,9 @@ from pmbot.models import Fill, Order, OrderStatus, Portfolio, Side
 from pmbot.monitoring import ErrorMonitor
 from pmbot.risk.guards import GuardConfig, GuardSet
 from pmbot.risk.manager import RiskManager
+from pmbot.simulation.backtest import BacktestEngine
 from pmbot.strategy.base import Action, Signal
+from pmbot.strategy.strategies import OrderBookImbalanceStrategy
 
 from .conftest import make_book
 from .test_app import FakeClient
@@ -447,3 +449,93 @@ def test_m8_alert_is_rearmed_after_the_window_drains():
     monitor.record_error("api", "3")
     monitor.record_error("api", "4")
     assert len(alerts) == 2
+
+
+# ---------------------------------------------------------------------------
+# Reporting regressions found while running a real paper session
+# ---------------------------------------------------------------------------
+def _skewed_books(count: int = 3, token_id: str = "TOK") -> list:
+    """Books with a strong bid-side skew, so the strategy signals immediately."""
+    return [
+        make_book(
+            token_id,
+            bid="0.49",
+            ask="0.51",
+            bid_size="400",
+            ask_size="100",
+            timestamp=1_700_000_001 + index,
+        )
+        for index in range(count)
+    ]
+
+
+def _imbalance_strategy() -> OrderBookImbalanceStrategy:
+    return OrderBookImbalanceStrategy(threshold=0.35, min_depth=50.0, max_spread=0.05)
+
+
+def test_backtest_start_equity_is_the_configured_capital(settings):
+    """The equity curve used to start *after* the first fill.
+
+    That hid the entry spread: a run that bought on its very first book
+    reported ``start_equity`` as the already-marked equity instead of the
+    capital the operator configured.
+    """
+    result = BacktestEngine(settings, _imbalance_strategy(), seed=1).run(_skewed_books())
+
+    assert result.signals_actionable >= 1
+    assert result.orders_executed >= 1
+    assert result.metrics.start_equity == pytest.approx(settings.risk.bankroll)
+    assert result.equity_curve[0] == pytest.approx(settings.risk.bankroll)
+
+
+def test_signals_actionable_counts_signals_not_executions(settings):
+    """``signals_actionable`` used to count filled orders instead of signals.
+
+    With every order blocked it reported 0 even though the strategy produced
+    an actionable signal on every book.
+    """
+    settings.risk.min_order_size = 1_000_000.0
+    result = BacktestEngine(settings, _imbalance_strategy(), seed=1).run(_skewed_books(4))
+
+    assert len(result.orders) == 4
+    assert result.signals_actionable == 4
+    assert result.orders_executed == 0
+    summary = result.summary()
+    assert summary["signals_actionable"] == 4
+    assert summary["orders_executed"] == 0
+
+
+def test_saturated_market_limit_is_reported_as_such(settings):
+    """A full per-market allowance used to be blamed on ``min_order_size``.
+
+    The signal was sized to 0.00 because no headroom was left, then rejected
+    with "size 0.00 below 5.0" - a message that points at the wrong rule.
+    """
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    book = make_book("TOK", bid="0.49", ask="0.51")
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("5000")
+    position.avg_price = Decimal("0.55")
+
+    result = engine.execute(
+        Signal(action=Action.BUY, token_id="TOK", price=Decimal("0.51")), book=book
+    )
+    assert result.ok is False
+    assert result.rule == "max_position_per_market"
+    assert "headroom" in result.reason
+
+
+def test_close_without_a_position_is_rejected(settings):
+    """A CLOSE with nothing to close used to be submitted as a 0-size order."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    book = make_book("TOK", bid="0.49", ask="0.51")
+
+    result = engine.execute(
+        Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.49")), book=book
+    )
+
+    assert result.ok is False
+    assert result.rule == "nothing_to_close"
+    assert broker.orders == []

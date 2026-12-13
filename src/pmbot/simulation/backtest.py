@@ -42,6 +42,7 @@ class BacktestResult:
     books_processed: int = 0
     signals_generated: int = 0
     signals_actionable: int = 0
+    orders_executed: int = 0
     config: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
@@ -51,6 +52,7 @@ class BacktestResult:
             "signals_generated": self.signals_generated,
             "signals_actionable": self.signals_actionable,
             "orders": len(self.orders),
+            "orders_executed": self.orders_executed,
             "risk_blocks": len(self.risk_blocks),
             "config": self.config,
         }
@@ -153,12 +155,13 @@ class BacktestEngine:
             broker, risk, guards, monitor, self.settings, sleep=lambda _s: None, wait_for_fills=False
         )
 
-        equity_curve: list[float] = []
+        equity_curve: list[float] = [self.start_equity]
         orders: list[ExecutionResult] = []
         tracker = _TradeTracker()
         history: dict[str, list[OrderBook]] = {}
         exposure_steps = 0
         steps = 0
+        actionable = 0
         previous_equity = self.start_equity
 
         for book in books:
@@ -178,6 +181,7 @@ class BacktestEngine:
             signal: Signal = self.strategy.on_book(context)
             traded_tokens: set[str] = set()
             if signal is not None and signal.is_actionable:
+                actionable += 1
                 result = engine.execute(signal, book=book)
                 orders.append(result)
                 traded_tokens.add(signal.token_id)
@@ -232,7 +236,8 @@ class BacktestEngine:
             risk_blocks=list(risk.blocks),
             books_processed=steps,
             signals_generated=steps,
-            signals_actionable=sum(1 for o in orders if o.ok),
+            signals_actionable=actionable,
+            orders_executed=sum(1 for o in orders if o.ok),
             config={
                 "seed": self.seed,
                 "start_equity": self.start_equity,

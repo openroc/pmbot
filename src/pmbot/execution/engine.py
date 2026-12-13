@@ -214,6 +214,29 @@ class ExecutionEngine:
 
         price = self.guards.round_price(price, signal.token_id)
         size = size.quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+        if size <= 0:
+            # Nothing executable was sized.  Report the rule that actually bit
+            # instead of letting ``check_size`` claim "size 0.00 below 5.0":
+            # a position that already uses its whole per-market allowance is
+            # the usual reason a signal stops being tradable.
+            if reduce_only:
+                raise RiskViolation(
+                    "nothing_to_close",
+                    f"no open position to close on token {signal.token_id[:12]}",
+                )
+            headroom = self.risk.market_headroom(
+                side=side, price=price, token_id=signal.token_id
+            )
+            if headroom <= 0:
+                raise RiskViolation(
+                    "max_position_per_market",
+                    "per-market position limit already reached "
+                    f"({self.settings.risk.max_position_per_market:.0%} of equity); "
+                    "no headroom left on this token",
+                )
+            raise RiskViolation(
+                "no_size", f"sizing produced no executable size at price {price}"
+            )
         order = Order(
             token_id=signal.token_id,
             side=side,

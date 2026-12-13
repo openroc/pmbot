@@ -442,6 +442,20 @@ position after: 3.5        <-- 永久无法平掉
 | **M7** | `Settings.load()` 对任何来源（显式 path / `PMBOT_CONFIG` / 默认路径）文件缺失一律抛 `ConfigError`；新增 `config_path` 字段（`init=False`），`_merge_env` 的 `top_fields` 排除 `init=False` 字段；doctor 的 config 明细加入 `source=` | `config.py` | 2 条 |
 | **M8** | `record_error` 改为**阈值跨越才告警**（新增 `_alerted` 边沿检测，窗口回落或 `record_success()` 即重新武装），被抑制次数记入 `suppressed_alerts`；`_alerts` 列表上限 `max_alerts=200`；`snapshot()` 增加 `suppressed_alerts` | `monitoring.py` | 2 条 |
 
+### 9.1 补充修复：实盘 paper 运行暴露的三处指标/报错口径问题
+
+这三处不在原报告的 H1–H3 / M1–M8 清单内，是在本机用真实行情跑 `pmbot paper` 并回放录制数据时暴露的，属于同一"接线层"主题的延伸。
+
+| 条目 | 现象 | 处置 | 位置 | 回归测试 |
+| --- | --- | --- | --- | --- |
+| **R1** | `metrics.start_equity` 取 `equity_curve[0]`，而曲线首点是在首轮成交并 mark-to-mid **之后**才追加的 → 若首本即成交，报告把"已含入场价差的权益"当作初始本金，首笔买入的买卖价差损失完全不计入收益（实测 `start_equity=998.54655` 而配置本金为 1000） | 回测开始时以 `self.start_equity` 预置曲线首点，使 `start_equity` 恒等于配置本金，入场价差计入首笔 pnl | `simulation/backtest.py` | 1 条 |
+| **R2** | `signals_actionable` 被计算为 `sum(1 for o in orders if o.ok)`，即**成功成交数**；与同一份输出里的 `orders`（execute 调用数）语义冲突，全部被拦时显示 0 | 改为在循环内真正统计 `signal.is_actionable` 的次数，并新增独立字段 `orders_executed` 表示成功成交数，`summary()` 一并输出 | `simulation/backtest.py` | 1 条 |
+| **R3** | 单市场额度用满后信号被算子定成 0 手，随后被 `check_size` 以 `min_order_size size 0.00 below 5.0` 拒绝——报错指向错误的规则，`orders_blocked` 看起来虚高（实测 10 轮中 9 条此日志） | `_build_order` 在量化后若 `size <= 0` 就提前抛出真实原因：`max_position_per_market`（附"无可用 headroom"说明）／`no_size`；**顺带**修掉 CLOSE 在无持仓时会提交 0 手订单的漏洞（规则名 `nothing_to_close`） | `execution/engine.py` | 2 条 |
+
+新增 4 条回归测试（`tests/test_regressions.py` 末尾"Reporting regressions found while running a real paper session"分组），`git stash push -- src` 验证**修复前 4 条全部失败**，修复后全绿。
+
+关于 R3 的一处更正：该数值本身并不虚高——每一条被拒信号都是真实的拒绝。问题在于**归因错误**，把"额度已满"说成"手数不足最小单量"。
+
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
