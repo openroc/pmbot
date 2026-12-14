@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 
 from pmbot.app import TradingApp, doctor
-from pmbot.cli import main
+from pmbot.cli import build_parser, main
 from pmbot.clients.clob import PolymarketCLOBClient
 from pmbot.config import RiskConfig, Settings
 from pmbot.errors import ConfigError, RiskViolation
@@ -597,3 +597,63 @@ def test_doctor_still_reports_a_package_that_is_really_missing(settings, monkeyp
 
     assert entry["ok"] is False
     assert entry["detail"].startswith("not installed")
+
+
+# ---------------------------------------------------------------------------
+# CLI: global options must work on either side of the subcommand
+# ---------------------------------------------------------------------------
+def test_config_can_be_given_after_the_subcommand():
+    """``pmbot paper --config x.yaml`` used to fail with "unrecognized arguments".
+
+    ``--config`` was only defined on the top-level parser, so users had to put
+    it before the subcommand; the natural order produced a hard argparse
+    error instead of a hint.
+    """
+    args = build_parser().parse_args(["paper", "--config", "config.local.yaml", "--duration", "60"])
+
+    assert args.command == "paper"
+    assert args.config == "config.local.yaml"
+    assert args.duration == 60
+
+
+def test_config_before_the_subcommand_still_works():
+    args = build_parser().parse_args(["--config", "config.local.yaml", "paper"])
+
+    assert args.command == "paper"
+    assert args.config == "config.local.yaml"
+
+
+def test_global_option_before_the_subcommand_is_not_overwritten():
+    """A value given before the subcommand must survive the subparser."""
+    args = build_parser().parse_args(["--config", "before.yaml", "--bankroll", "1234", "paper"])
+
+    assert args.config == "before.yaml"
+    assert args.bankroll == 1234
+
+
+def test_absent_global_options_are_simply_missing():
+    """Options that were never given must not shadow the configuration file."""
+    args = build_parser().parse_args(["paper"])
+
+    assert not hasattr(args, "config")
+    assert not hasattr(args, "mode")
+    assert not hasattr(args, "bankroll")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["doctor"],
+        ["markets"],
+        ["simulate"],
+        ["backtest", "--db", "data/marketdata.sqlite"],
+        ["paper"],
+        ["live"],
+    ],
+)
+def test_every_subcommand_accepts_the_global_options(argv):
+    parser = build_parser()
+    args = parser.parse_args([*argv, "--config", "x.yaml", "--bankroll", "10"])
+
+    assert args.config == "x.yaml"
+    assert args.bankroll == 10

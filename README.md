@@ -129,6 +129,11 @@ meaningful rather than decorative.
 
 `pmbot live` refuses to run without `--yes`; it exits with code 3 and a warning.
 
+Global options (`--config`, `--mode`, `--bankroll`) may be given either before
+or after the subcommand — `pmbot --config config.local.yaml paper` and
+`pmbot paper --config config.local.yaml` are equivalent.  `PMBOT_CONFIG` in the
+environment is used when neither is given.
+
 ---
 
 ## Testing and verification

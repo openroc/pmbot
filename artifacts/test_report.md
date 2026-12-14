@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-14T00:24:28+00:00`
+- Generated: `2026-12-14T01:17:28+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,12 +10,12 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 135 |
-| passed | 135 |
+| tests collected | 145 |
+| passed | 145 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 6.99 s |
+| duration | 7.023 s |
 
 ### Test files
 
@@ -32,7 +32,7 @@
 | `tests/test_marketdata.py` | 6/6 passed | |
 | `tests/test_monitoring.py` | 4/4 passed | |
 | `tests/test_paper_broker.py` | 8/8 passed | |
-| `tests/test_regressions.py` | 25/25 passed | |
+| `tests/test_regressions.py` | 35/35 passed | |
 | `tests/test_risk.py` | 13/13 passed | |
 | `tests/test_simulation.py` | 11/11 passed | |
 | `tests/test_strategy.py` | 10/10 passed | |

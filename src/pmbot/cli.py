@@ -34,12 +34,20 @@ def _print_json(payload: Any) -> None:
 
 
 def _settings(args: argparse.Namespace) -> Settings:
-    settings = Settings.load(args.config)
+    settings = Settings.load(getattr(args, "config", None))
     if getattr(args, "mode", None):
         settings.mode = args.mode
     if getattr(args, "bankroll", None):
         settings.risk.bankroll = float(args.bankroll)
     return settings.validate()
+
+
+def _bankroll(args: argparse.Namespace, settings: Settings) -> float:
+    """Starting equity for a simulation.
+
+    ``--bankroll`` is a global option, so it is optional on the namespace.
+    """
+    return getattr(args, "bankroll", None) or settings.risk.bankroll
 
 
 # -- commands ---------------------------------------------------------------
@@ -122,7 +130,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         seed=args.seed,
         rejection_rate=args.rejection_rate,
         fill_ratio=args.fill_ratio,
-        start_equity=args.bankroll or settings.risk.bankroll,
+        start_equity=_bankroll(args, settings),
     )
     result = engine.run(market.books)
     summary = result.summary()
@@ -146,7 +154,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         print("no recorded snapshots found", file=sys.stderr)
         return 2
     strategy = create_strategy(args.strategy, json.loads(args.params) if args.params else {})
-    engine = BacktestEngine(settings, strategy, seed=args.seed, start_equity=args.bankroll or settings.risk.bankroll)
+    engine = BacktestEngine(settings, strategy, seed=args.seed, start_equity=_bankroll(args, settings))
     result = engine.run(books)
     _print_json(result.summary())
     return 0
@@ -181,26 +189,54 @@ def cmd_live(args: argparse.Namespace) -> int:
     return 0
 
 
+def _global_options() -> argparse.ArgumentParser:
+    """Parser holding the options that apply to every command.
+
+    The same options are attached to the top-level parser and to every
+    subcommand, so ``pmbot --config x paper`` and ``pmbot paper --config x``
+    both work.  The defaults are ``SUPPRESS`` so that a value given before the
+    subcommand is not overwritten by the subcommand parser, and so that an
+    option that was never given is simply absent from the namespace.
+    """
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--config",
+        default=argparse.SUPPRESS,
+        help="path to the YAML configuration file",
+    )
+    common.add_argument(
+        "--mode",
+        default=argparse.SUPPRESS,
+        choices=["paper", "live", "simulation", "backtest"],
+    )
+    common.add_argument("--bankroll", type=float, default=argparse.SUPPRESS)
+    return common
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pmbot", description="Polymarket automated trading system")
-    parser.add_argument("--config", help="path to the YAML configuration file")
-    parser.add_argument("--mode", choices=["paper", "live", "simulation", "backtest"])
-    parser.add_argument("--bankroll", type=float)
+    parser.add_argument("--config", default=argparse.SUPPRESS, help="path to the YAML configuration file")
+    parser.add_argument(
+        "--mode",
+        default=argparse.SUPPRESS,
+        choices=["paper", "live", "simulation", "backtest"],
+    )
+    parser.add_argument("--bankroll", type=float, default=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doctor = sub.add_parser("doctor", help="check environment and connectivity")
+    p_doctor = sub.add_parser("doctor", parents=[_global_options()], help="check environment and connectivity")
     p_doctor.add_argument("--offline", action="store_true", help="skip the network check")
     p_doctor.set_defaults(func=cmd_doctor)
 
-    p_markets = sub.add_parser("markets", help="list markets")
+    p_markets = sub.add_parser("markets", parents=[_global_options()], help="list markets")
     p_markets.add_argument("--limit", type=int, default=20)
     p_markets.set_defaults(func=cmd_markets)
 
-    p_book = sub.add_parser("book", help="print an order book")
+    p_book = sub.add_parser("book", parents=[_global_options()], help="print an order book")
     p_book.add_argument("--token", required=True)
     p_book.set_defaults(func=cmd_book)
 
-    p_sim = sub.add_parser("simulate", help="run a simulation over synthetic data")
+    p_sim = sub.add_parser("simulate", parents=[_global_options()], help="run a simulation over synthetic data")
     p_sim.add_argument("--scenario", default="calm", choices=sorted(SCENARIOS) + ["custom"])
     p_sim.add_argument("--seed", type=int, default=42)
     p_sim.add_argument("--steps", type=int, default=500)
@@ -211,7 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--out", help="write the summary as JSON to this path")
     p_sim.set_defaults(func=cmd_simulate)
 
-    p_bt = sub.add_parser("backtest", help="replay recorded market data")
+    p_bt = sub.add_parser("backtest", parents=[_global_options()], help="replay recorded market data")
     p_bt.add_argument("--db", required=True)
     p_bt.add_argument("--token")
     p_bt.add_argument("--seed", type=int, default=7)
@@ -219,12 +255,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--params", default="")
     p_bt.set_defaults(func=cmd_backtest)
 
-    p_paper = sub.add_parser("paper", help="paper trade against live market data")
+    p_paper = sub.add_parser("paper", parents=[_global_options()], help="paper trade against live market data")
     p_paper.add_argument("--duration", type=float, default=300.0)
     p_paper.add_argument("--iterations", type=int)
     p_paper.set_defaults(func=cmd_paper)
 
-    p_live = sub.add_parser("live", help="live trade (real money)")
+    p_live = sub.add_parser("live", parents=[_global_options()], help="live trade (real money)")
     p_live.add_argument("--duration", type=float, default=3600.0)
     p_live.add_argument("--iterations", type=int)
     p_live.add_argument("--yes", action="store_true", help="confirm live trading")
