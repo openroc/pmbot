@@ -53,7 +53,6 @@ It prints a paste-ready `token_ids` block for the most active open markets.
 | --- | --- | --- | --- |
 | `clob_host` | str | `https://clob.polymarket.com` | CLOB API base URL |
 | `gamma_host` | str | `https://gamma-api.polymarket.com` | Gamma metadata base URL |
-| `data_host` | str | `https://data-api.polymarket.com` | data API base URL |
 | `request_timeout_s` | float | `10.0` | per-request timeout. Must be > 0 |
 | `max_retries` | int | `3` | retries after the first attempt. Must be ≥ 0 |
 | `backoff_base_s` | float | `0.5` | exponential backoff base (`base * 2**attempt`) |
@@ -81,7 +80,7 @@ retrying.
 | `max_poll_failures` | int | `5` | how many **consecutive failed polls** are tolerated before the market-data feed is declared broken and the run is aborted. This - not the book age - is what identifies a failing feed. Must be >= 1 |
 | `record` | bool | `true` | write every snapshot and every fill to the recorder database |
 | `db_path` | str | `data/marketdata.sqlite` | SQLite path for recorded books and fills |
-| `history_window` | int | `200` | how many past books are kept per token in memory |
+| `history_window` | int | `200` | how many past books are kept per token in memory. Must be ≥ 2 (0 would silently drop every sample, 1 would crash the history buffer) |
 
 > **Why two age thresholds?** The CLOB answers a batch request with the
 > current book, stamped with the moment that book last *changed*. A book that
@@ -209,7 +208,14 @@ See [`RISK_CONTROLS.md`](RISK_CONTROLS.md) for the exact behaviour of every limi
 | `error_threshold` | int | `5` | number of errors in the window that triggers an alert |
 | `error_window_s` | float | `300.0` | length of the error-rate window in seconds |
 | `alert_webhook` | str \| null | `null` | webhook URL for alerts |
-| `heartbeat_interval_s` | float | `30.0` | heartbeat period |
+| `heartbeat_interval_s` | float | `30.0` | heartbeat period: how often the run reports "still alive" and how often the quiet-market note is repeated. Must be > 0 |
+
+> **Removed keys.** `network.data_host` was removed after v1.0.0: no client ever
+> read it (there is no data-API client in the codebase), so it was a setting
+> that looked meaningful but did nothing. Delete it from your local override
+> file - unknown keys are rejected on load. `monitoring.heartbeat_interval_s`
+> is now actually applied to the heartbeat and quiet-market logging instead of
+> being ignored.
 
 ---
 

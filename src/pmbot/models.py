@@ -113,12 +113,23 @@ class BookLevel:
 
 @dataclass
 class OrderBook:
-    """Snapshot of a CLOB order book for one token."""
+    """Snapshot of a CLOB order book for one token.
+
+    ``timestamp`` is the **exchange** timestamp: the moment the book last
+    *changed*.  It says something about the market, not about our data, and it
+    is written by a clock we do not control.
+
+    ``received_at_ms`` is the **local** timestamp: the moment *we* received
+    the snapshot.  Freshness of our own data is judged with this one, so a
+    drifting local or exchange clock cannot silently disable the staleness
+    protection.
+    """
 
     token_id: str
     bids: list[BookLevel] = field(default_factory=list)  # descending by price
     asks: list[BookLevel] = field(default_factory=list)  # ascending by price
     timestamp: int = field(default_factory=now_ms)
+    received_at_ms: int = 0
 
     # -- helpers -----------------------------------------------------------
     @property

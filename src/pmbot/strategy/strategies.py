@@ -34,8 +34,10 @@ simulation reproducible.
 """
 from __future__ import annotations
 
+import inspect
 from decimal import Decimal
 
+from ..errors import ConfigError
 from ..logging_setup import get_logger
 from ..models import OrderBook, Position
 from .base import Action, Signal, Strategy, StrategyContext
@@ -65,7 +67,6 @@ class OrderBookImbalanceStrategy(Strategy):
         take_profit_spreads: float = 3.0,
         edge_multiple: float = 1.0,
         edge_history: int = 20,
-        **_ignored: object,
     ) -> None:
         super().__init__(
             levels=levels,
@@ -292,7 +293,6 @@ class MomentumStrategy(Strategy):
         threshold: float = 0.02,
         size_weight: float = 1.0,
         max_spread: float = 0.05,
-        **_ignored: object,
     ) -> None:
         super().__init__(
             lookback=lookback, threshold=threshold, size_weight=size_weight, max_spread=max_spread
@@ -355,13 +355,36 @@ STRATEGY_REGISTRY = {
 
 
 def create_strategy(name: str, params: dict | None = None) -> Strategy:
-    """Instantiate a strategy by name."""
+    """Instantiate a strategy by name.
+
+    Unknown parameters are rejected with :class:`ConfigError` instead of being
+    silently dropped: a typo in the config file must not leave the strategy
+    running with a default the operator did not ask for.
+    """
     key = (name or "").strip().lower()
     if key not in STRATEGY_REGISTRY:
         raise ValueError(
             f"unknown strategy '{name}'; available: {sorted(set(STRATEGY_REGISTRY))}"
         )
-    return STRATEGY_REGISTRY[key](**(params or {}))
+    strategy_cls = STRATEGY_REGISTRY[key]
+    values = dict(params or {})
+    unknown = sorted(set(values) - _accepted_params(strategy_cls))
+    if unknown:
+        raise ConfigError(
+            f"unknown parameter(s) for strategy '{key}': {', '.join(unknown)}; "
+            f"accepted: {', '.join(sorted(_accepted_params(strategy_cls)))}"
+        )
+    return strategy_cls(**values)
+
+
+def _accepted_params(strategy_cls: type[Strategy]) -> set[str]:
+    """Return the keyword arguments accepted by ``strategy_cls.__init__``."""
+    signature = inspect.signature(strategy_cls.__init__)
+    return {
+        name
+        for name, parameter in signature.parameters.items()
+        if name != "self" and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+    }
 
 
 __all__ = [

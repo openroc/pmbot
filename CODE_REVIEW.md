@@ -424,7 +424,7 @@ position after: 3.5        <-- 永久无法平掉
 
 ## 9. 修复记录（High + Medium）
 
-本节记录针对第 3–5 节所列 **3 个 High（H1–H3）与 8 个 Medium（M1–M8）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在 `tests/test_regressions.py`（新增 18 条）。**13 个 Low 项本次未改动**。
+本节记录针对第 3–5 节所列 **3 个 High（H1–H3）与 8 个 Medium（M1–M8）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在 `tests/test_regressions.py`（新增 18 条）。**13 个 Low 项（L1–L13）已在 9.6 节修复**。
 
 验证方式：`git stash push -- src` 暂时回退源码改动运行新测试 → 18 条中 **16 条失败**（另 2 条为守护栏用例，前后均通过）→ `git stash pop` 恢复后 **18/18 通过**；全量套件 **128 passed**（110 原有 + 18 新增）。
 
@@ -593,11 +593,59 @@ position after: 3.5        <-- 永久无法平掉
 - **`stop_loss_pct` 的语义变更具有破坏性**：默认值由 `0.02` 改为 `0.03`，且含义由"权益比例"改为"入场价比例"。既有配置文件若显式写死 `stop_loss_pct: 0.02`，行为会与新语义不符（变成"入场价的 2%"），需复核。同时 **sizing 的计划止损距离仍用 `max_price_deviation`**，两种距离的差异已在 `docs/RISK_CONTROLS.md` 第 4 节写明。
 - **无出网权限**：修复后的 live 路径仍只能靠桩客户端（`ExchangeDouble` 等）覆盖，**真实交易所响应未经本机验证**。H1 的交易所侧行为（`orderID` 与 `clientOrderID` 的实际形状、`not_canceled` 的确切结构）仍需在有网环境用小额度实盘复核。
 - 第 8 节列出的未覆盖范围（真实撮合与手续费模型、真实 `/book` 字段单位、多线程并发）**不在本次修复目标内**，状态不变。
-- 13 个 Low 项未修复，其中包含"零成交被报成部分成交""纸面成交 ID 不唯一""掩码泄露 8 位密钥"等，建议后续单独排期。
+- 13 个 Low 项（L1–L13）在本轮之后已修复，记录见 **9.6 节**。
 - **平仓仍会被拆成多单**：限价只能吃到触价档位的流动性，一笔 500 股的仓位需要多次平仓才能清掉（每次都重新跨价差）。这是纸面撮合模型的简化所致，live 侧限价单会挂单等待，实际拆单次数应少于回放。
 - **录制器改用 `synchronous=NORMAL`**：写入提速约 1500 倍，但断电可能丢失最后几笔事务（WAL 下数据库不会损坏）。若将来录制器用于审计留痕，需改回 `FULL`。
 - **`max_book_age_s` 默认 3600 s 是安全网，不是市场活跃度判据**：市场彻底安静超过一小时后盘口仍会被判为 broken 而停止交易；调低会让"长期无人问津的冷门市场"被误判为坏数据。
 - **`quiet` 状态下不触发止损**：如果持仓所在的市场彻底安静，仓位不会被机器人主动平掉，只能等市场重新有价差变化或进程停止。这是"不基于过时价格砍仓"这一原则的直接后果，属有意为之。
+
+### 9.6 修复记录：13 个 Low 项（L1–L13）
+
+本节记录第 5 节所列 **13 个 Low（L1–L13）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在新文件 `tests/test_low_regressions.py`（新增 **30 条**，测试名内含 L 编号，便于逐条定位）。
+
+**验证方式**：`git stash push -- src config` 回退源码与配置 → 运行新测试，30 条中 **多数失败** → `git stash pop` 恢复后 **30/30 通过**；全量套件 **215 passed**（185 原有 + 30 新增）；`scripts/verify.py` 退出码 0。
+
+| 条目 | 处置 | 主要改动位置 | 回归测试 |
+| --- | --- | --- | --- |
+| **L1** | 零成交不再被报成"部分成交"：按 `result.filled_size` 判定成功，无成交 → `reason="not filled"` / `rule="not_filled"`，部分成交 → `reason="partially filled (x of y)"` / `rule="partially_filled"`。原实现用 `fills[0].size`，多笔成交时会误判 | `execution/engine.py` | 3 条 |
+| **L2** | 纸面交易所订单 ID 唯一化：被接受的订单生成 `paper-<n>`，计数器**只在未被拒单时**自增（被拒订单没有交易所 ID，不应消耗 ID） | `execution/paper.py` | 1 条 |
+| **L3** | 指标名与口径对齐：`exposure_ratio` 拆为 `time_in_market`（有敞口的步数占比）与 `avg_gross_exposure`（平均毛敞口 / 权益），回测改为统计**有敞口的步数**而非"权益发生变化的步数" | `simulation/metrics.py`、`simulation/backtest.py` | 3 条 |
+| **L4** | 反手时的新开仓位不再丢失：卖出超出原仓位的部分以反向开仓语义继续被 `_TradeTracker` 跟踪 | `simulation/backtest.py` | 1 条 |
+| **L5** | 密钥掩码不再泄露：`masked()` 只显示**前 4 位**与长度，不显示后缀；长度 < 16 的密钥**完全脱敏**为 `"***"`（13 位密钥曾泄露 61%） | `clients/auth.py` | 2 条 |
+| **L6** | 未知策略参数不再被静默吞掉：删除两个策略的 `**_ignored`，`create_strategy()` 用 `inspect.signature` 校验并抛 `ConfigError` | `strategy/strategies.py` | 2 条 |
+| **L7** | HTTP 失败计数口径统一：429 / ≥500 / 其它 4xx 三条失败分支**都**自增 `stats["failures"]`；同时在 `status()` 中暴露 `http_requests` / `http_failures`——指标一旦展示就必须是真话 | `http.py`、`app.py` | 5 条 |
+| **L8** | CLI 的日志与退避配置真正生效：`main()` 统一按 settings 配置日志（`log_level` / `log_file` / `json_logs`，失败时降级为 INFO + warning），所有命令共用 `_session()` 构造 `ResilientSession` 并传入 backoff / 限速 / 熔断 / UA 参数 | `cli.py` | 2 条 |
+| **L9** | 无实现的配置项二选一：`network.data_host` **移除**（全仓库无读取方），`monitoring.heartbeat_interval_s` **保留并实现**（心跳与静默节流实际使用它），并新增 `heartbeat_interval_s > 0` 校验 | `config.py`、`app.py`、`config/config.yaml` | 2 条 |
+| **L10** | 状态输出口径修正：`tokens` 取运行时解析出的 token 列表（配置用 `market_ids` 时不再恒为空），`positions` 只统计 `size != 0` 的行（零仓占位行不算持仓） | `app.py` | 2 条 |
+| **L11** | `history_window` 强制校验：`Settings.validate()` 要求 `history_window >= 2`，不满足抛 `ConfigError`（而非 `deque` 的 `ValueError`） | `config.py` | 4 条 |
+| **L12** | `pmbot book` 的 0 值中间价/价差不再报成 `null`：改用 `is not None` 判定，0 是合法价格 | `cli.py` | 1 条 |
+| **L13** | 新鲜度改用**本地接收时间**：快照记录 `received_at_ms`，`age_seconds()` / `require_fresh()` 判定本地接收年龄；交易所 `timestamp` 降级为元数据（"盘口最后变化时刻"），并单独用 `change_age_seconds()` 追踪"本地内容未变化时长"用于"市场安静"判定 | `marketdata/collector.py`、`models.py`、`clients/clob.py` | 3 条 |
+
+#### L13 的关键设计取舍
+
+- **两个时钟永不混用**：新鲜度＝本地接收年龄（"我多久没收到数据了"），市场安静＝本地内容变化年龄（"盘口内容多久没动过了"）。前者回答"数据可不可信"，后者回答"市场有没有在动"，二者判定依据不同，混用就会出现第 5 节描述的耦合故障。
+- **交易所时钟偏移只作观测**：偏移量由"观察到内容变化"时的样本估计（`exchange_ts - now_ms`，取最大样本以抑制抖动），偏移绝对值超过 **6 小时**视为坏数据直接拒绝；偏移本身**不参与**新鲜度判定。
+- **时间戳单位自动归一**：`< 1e11` 视为秒级并乘 1000，避免秒级 payload 被读成 1970 年。
+- **`/book` 的 `timestamp` 语义（最后变化时刻 vs 请求时刻）在本机仍无法联网核实**，因此交易所时间戳只作展示元数据，任何行为都不依赖它的正确性。
+
+#### 修复后的验证证据
+
+`scripts/verify.py`（退出码 0）：
+
+- 测试套件：**215 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_low_regressions.py` 30/30 通过，`tests/test_regressions.py` 73/73 通过）；
+- 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；`time_in_market` / `avg_gross_exposure` 取代了含义错误的 `exposure_ratio`；
+- 确定性检查：同种子连跑两次输出一致；
+- 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。
+
+#### 修复后仍然存在的边界
+
+- **L13 的残余风险**：若本机时钟**大幅超前**交易所，且该市场在采集期间**长期无内容变化**，第一份快照的种子年龄可能被误判为 broken，直到观察到一次内容变化后偏移才被修正。正常运行的机器不存在该条件（时钟偏差通常在秒级）。
+- **`network.data_host` 是破坏性移除**：既有配置文件若显式写了 `data_host`，会因"未知键"被 `ConfigError` 拒绝。该键本就无实现，已在 `docs/CONFIGURATION.md` 的 "Removed keys" 中写明迁移方式。
+- **`exposure_ratio` → `time_in_market` + `avg_gross_exposure` 是破坏性改名**：任何读取 `artifacts/test_results.json` 中 `metrics.exposure_ratio` 的下游脚本需要同步改名。
+- **`masked()` 的新输出格式**（`abcd... (20 chars)`）与旧的 `abcd...wxyz` 不同，日志解析脚本需同步。
+- **L6 的报错类型**：通过 `create_strategy()` 构造时抛 `ConfigError`（CLI 可友好提示）；直接实例化策略类时由 Python 原生抛 `TypeError`。
+- **无出网权限**：本轮全部改动仍只由桩客户端与单元测试覆盖，**真实交易所的 `/book` 时间戳单位与含义未经联网核实**（L13 已设计为不依赖它，但元数据展示的准确性无法验证）。
+- 第 8 节列出的未覆盖范围（真实撮合与手续费模型、多线程并发）**不在本次修复目标内**，状态不变。
 
 ---
 

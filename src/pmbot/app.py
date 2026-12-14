@@ -68,6 +68,10 @@ class AppStatus:
     #: Number of iterations in which at least one book was older than
     #: ``market_data.max_staleness_s`` (a quiet market, not a broken feed).
     quiet_polls: int = 0
+    #: HTTP requests issued by the transport since the start of the run.
+    http_requests: int = 0
+    #: HTTP requests that failed (any reason: timeout, 4xx, 5xx, ...).
+    http_failures: int = 0
 
 
 class TradingApp:
@@ -128,6 +132,13 @@ class TradingApp:
         self._stop = threading.Event()
         self._last_error = ""
         self._last_heartbeat = 0.0
+        # The tokens the bot actually trades (resolved from token_ids or
+        # market_ids) - ``settings.token_ids`` is empty when the operator
+        # configured markets instead.
+        self._token_ids: list[str] = []
+        # How often the loop reports what it is doing.  Configurable, because
+        # a quiet market needs a different rhythm than a busy one.
+        self._heartbeat_interval_s = float(settings.monitoring.heartbeat_interval_s) or HEARTBEAT_INTERVAL_S
         self._warned_missing_books: set[str] = set()
         # Feed health: a failing *poll* is a broken feed, an old book is a
         # quiet market.  The two are counted separately.
@@ -220,9 +231,8 @@ class TradingApp:
     ) -> tuple[dict[str, OrderBook], dict[str, OrderBook]]:
         """Split the books into *fresh* and *tradable* ones.
 
-        The CLOB stamps a book with the moment it last *changed*, so an old
-        timestamp normally means "the market did not move" - not "the data
-        is broken".  The two cases are handled differently:
+        A book that does not change for a long time is a *quiet market*, not
+        a broken feed - the two are handled differently:
 
         *fresh*
             the book changed within ``market_data.max_staleness_s``.  Only
@@ -234,14 +244,18 @@ class TradingApp:
             exchange's answer to a successful poll, so it may be traded on -
             only a failing poll means the feed is broken.
 
-        A book that is older than ``market_data.max_book_age_s`` is treated
-        as broken (the market probably ended) and is not used at all.
+        The age is measured with the **local** clock (the collector tracks
+        when the content of a book last changed), so a drifting exchange
+        clock cannot turn a healthy feed into a broken one.
+
+        A book that has not changed for ``market_data.max_book_age_s`` is
+        treated as broken (the market probably ended) and is not used at all.
         """
         settings = self.settings.market_data
         fresh: dict[str, OrderBook] = {}
         quiet: dict[str, OrderBook] = {}
         for token_id, book in books.items():
-            age = self.collector.age_seconds(token_id) if self.collector else None
+            age = self.collector.change_age_seconds(token_id) if self.collector else None
             if age is None:
                 age = 0.0
             if age > settings.max_book_age_s:
@@ -275,12 +289,12 @@ class TradingApp:
     def _log_quiet_market(self, quiet: dict[str, OrderBook]) -> None:
         """Report that the market is quiet - information, not a failure."""
         now = time.time()
-        if now - self._last_quiet_log < HEARTBEAT_INTERVAL_S:
+        if now - self._last_quiet_log < self._heartbeat_interval_s:
             return
         self._last_quiet_log = now
         ages = []
         for token_id in quiet:
-            age = self.collector.age_seconds(token_id) if self.collector else None
+            age = self.collector.change_age_seconds(token_id) if self.collector else None
             if age is not None:
                 ages.append(age)
         oldest = max(ages) if ages else 0.0
@@ -382,6 +396,7 @@ class TradingApp:
                 "no tokens to trade: set token_ids or market_ids in the configuration"
                 f" ({self._config_source()})"
             )
+        self._token_ids = list(token_ids)
         collector = self.setup_collector(token_ids)
         context_filter.set_context(mode=self.settings.mode, tokens=len(token_ids))
         logger.info(
@@ -510,7 +525,7 @@ class TradingApp:
         error counters, so a run that does nothing but idle is visible.
         """
         now = time.time()
-        if now - self._last_heartbeat < HEARTBEAT_INTERVAL_S:
+        if now - self._last_heartbeat < self._heartbeat_interval_s:
             return
         self._last_heartbeat = now
         status = self.status()
@@ -551,12 +566,19 @@ class TradingApp:
     # -- status -------------------------------------------------------------
     def status(self) -> AppStatus:
         kinds = self.monitor.kind_stats()
+        # Only tokens that are actually traded - the configuration may name
+        # markets instead of tokens, in which case the tokens are resolved at
+        # runtime and ``settings.token_ids`` is empty.
+        tokens = list(self._token_ids) or list(self.settings.token_ids)
+        # ``Portfolio.position()`` inserts a zero-sized placeholder for every
+        # token that was ever touched, so only real positions are counted.
+        positions = sum(1 for p in self.portfolio.positions.values() if p.size != 0)
         return AppStatus(
             mode=self.settings.mode,
-            tokens=self.settings.token_ids,
+            tokens=tokens,
             equity=float(self.portfolio.equity),
             cash=float(self.portfolio.cash),
-            positions=len(self.portfolio.positions),
+            positions=positions,
             orders_submitted=self.engine.stats["submitted"],
             orders_blocked=self.engine.stats["blocked"],
             risk_blocks=len(self.risk.blocks),
@@ -567,6 +589,8 @@ class TradingApp:
             error_kinds={kind: int(v["total"]) for kind, v in kinds.items()},
             poll_failures=self._poll_failures,
             quiet_polls=self._quiet_polls,
+            http_requests=int(self.session.stats.get("requests", 0)),
+            http_failures=int(self.session.stats.get("failures", 0)),
         )
 
 
@@ -637,7 +661,11 @@ def doctor(settings: Settings, *, check_network: bool = True) -> dict[str, Any]:
             client = PolymarketCLOBClient(settings.network.clob_host, ResilientSession(
                 timeout_s=settings.network.request_timeout_s,
                 max_retries=1,
+                backoff_base_s=settings.network.backoff_base_s,
+                backoff_max_s=settings.network.backoff_max_s,
                 rate_limit_per_s=settings.network.rate_limit_per_s,
+                circuit_failure_threshold=settings.network.circuit_failure_threshold,
+                circuit_reset_s=settings.network.circuit_reset_s,
                 proxy=settings.network.proxy,
             ))
             found, _cursor = client.list_markets(limit=1)

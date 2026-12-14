@@ -36,7 +36,7 @@ DEFAULT_CONFIG_PATH = Path("config/config.yaml")
 # avoids evaluating annotations.
 FIELD_TYPES: dict[str, dict[str, Any]] = {
     "NetworkConfig": {
-        "clob_host": str, "gamma_host": str, "data_host": str,
+        "clob_host": str, "gamma_host": str,
         "request_timeout_s": float, "max_retries": int, "backoff_base_s": float,
         "backoff_max_s": float, "rate_limit_per_s": float,
         "circuit_failure_threshold": int, "circuit_reset_s": float,
@@ -108,7 +108,6 @@ class NetworkConfig:
 
     clob_host: str = "https://clob.polymarket.com"
     gamma_host: str = "https://gamma-api.polymarket.com"
-    data_host: str = "https://data-api.polymarket.com"
     request_timeout_s: float = 10.0
     max_retries: int = 3
     backoff_base_s: float = 0.5
@@ -282,6 +281,12 @@ class Settings:
             raise ConfigError("market_data.max_book_age_s must exceed max_staleness_s")
         if self.market_data.max_poll_failures < 1:
             raise ConfigError("market_data.max_poll_failures must be >= 1")
+        if self.market_data.history_window < 2:
+            # A window of 0 silently drops every sample, a window of 1 makes
+            # ``deque(maxlen=...)`` raise; both are configuration mistakes.
+            raise ConfigError("market_data.history_window must be >= 2")
+        if self.monitoring.heartbeat_interval_s <= 0:
+            raise ConfigError("monitoring.heartbeat_interval_s must be > 0")
         if self.execution.max_attempts <= 0:
             raise ConfigError("execution.max_attempts must be > 0")
         if self.execution.price_tick <= 0:

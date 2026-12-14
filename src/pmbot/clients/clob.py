@@ -53,10 +53,27 @@ def parse_book(payload: dict[str, Any], token_id: str = "") -> OrderBook:
     ts = payload.get("timestamp")
     if ts is not None:
         try:
-            book.timestamp = int(ts)
+            book.timestamp = _normalise_timestamp(int(ts))
         except (TypeError, ValueError):
             pass
     return book
+
+
+#: Timestamps below this value are seconds, not milliseconds (a millisecond
+#: timestamp of "now" is around 1.7e12, a second timestamp around 1.7e9).
+_TIMESTAMP_SECONDS_CUTOFF = 100_000_000_000
+
+
+def _normalise_timestamp(ts: int) -> int:
+    """Normalise an exchange timestamp to milliseconds.
+
+    The API is documented in milliseconds, but a payload in seconds would
+    otherwise be read as "some time in 1970" and every book would look
+    decades old.
+    """
+    if 0 < ts < _TIMESTAMP_SECONDS_CUTOFF:
+        return ts * 1000
+    return ts
 
 
 def parse_market(payload: dict[str, Any]) -> Market:

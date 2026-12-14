@@ -117,6 +117,15 @@ class _TradeTracker:
             )
         )
 
+        excess = size - closed
+        if excess > 1e-9:
+            # The fill was larger than the open position: it closed the
+            # position *and* opened a new one in the opposite direction.
+            # That new position has to be tracked as its own entry, otherwise
+            # the remainder of the fill is lost and the following exit is
+            # booked against the wrong entry price.
+            self._entry[token_id] = (side.value, price, excess)
+
 
 class BacktestEngine:
     """Replays a book stream through the full trading chain."""
@@ -182,9 +191,9 @@ class BacktestEngine:
         tracker = _TradeTracker()
         history: dict[str, list[OrderBook]] = {}
         exposure_steps = 0
+        gross_exposure_sum = 0.0
         steps = 0
         actionable = 0
-        previous_equity = self.start_equity
 
         for book in books:
             steps += 1
@@ -235,16 +244,28 @@ class BacktestEngine:
 
             equity = float(portfolio.equity)
             equity_curve.append(equity)
-            if abs(equity - previous_equity) > 1e-9:
-                exposure_steps += 1
-            previous_equity = equity
 
-        exposure_ratio = exposure_steps / steps if steps else 0.0
+            # Exposure is measured from the positions that are actually open,
+            # not from "the equity moved" (which was the old - and wrong -
+            # definition of ``exposure_ratio``).
+            open_positions = [p for p in portfolio.positions.values() if p.size != 0]
+            if open_positions:
+                exposure_steps += 1
+                gross = sum(
+                    abs(float(p.size)) * (float(p.last_mark) if p.last_mark is not None else 0.0)
+                    for p in open_positions
+                )
+                if equity > 0:
+                    gross_exposure_sum += gross / equity
+
+        time_in_market = exposure_steps / steps if steps else 0.0
+        avg_gross_exposure = gross_exposure_sum / steps if steps else 0.0
         metrics = compute_metrics(
             equity_curve,
             tracker.trades,
             periods_per_year=self.periods_per_year,
-            exposure_ratio=exposure_ratio,
+            time_in_market=time_in_market,
+            avg_gross_exposure=avg_gross_exposure,
             orders_submitted=engine.stats["submitted"],
             orders_blocked=engine.stats["blocked"],
             risk_violations=len(risk.blocks),

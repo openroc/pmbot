@@ -50,6 +50,51 @@ def _bankroll(args: argparse.Namespace, settings: Settings) -> float:
     return getattr(args, "bankroll", None) or settings.risk.bankroll
 
 
+def _session(settings: Settings) -> "ResilientSession":
+    """Build an HTTP session that honours the configured transport settings.
+
+    The backoff and circuit-breaker parameters used to be silently dropped
+    here, so ``pmbot markets`` / ``pmbot book`` retried with the library
+    defaults instead of the ones the operator configured.
+    """
+    from .http import ResilientSession
+
+    return ResilientSession(
+        timeout_s=settings.network.request_timeout_s,
+        max_retries=settings.network.max_retries,
+        backoff_base_s=settings.network.backoff_base_s,
+        backoff_max_s=settings.network.backoff_max_s,
+        rate_limit_per_s=settings.network.rate_limit_per_s,
+        circuit_failure_threshold=settings.network.circuit_failure_threshold,
+        circuit_reset_s=settings.network.circuit_reset_s,
+        proxy=settings.network.proxy,
+        user_agent=settings.network.user_agent,
+    )
+
+
+def _configure_logging(args: argparse.Namespace) -> None:
+    """Apply the configured log level, file and format to the CLI.
+
+    The CLI used to hard-code ``INFO`` without a log file, which made the
+    ``monitoring.log_level`` / ``log_file`` / ``json_logs`` settings apply to
+    the bot only and not to the command-line tools.
+    """
+    try:
+        settings = Settings.load(getattr(args, "config", None))
+    except PMBotError as exc:
+        # The command itself reports the broken configuration; logging must
+        # still work so that the failure is visible.
+        configure_logging(level="INFO")
+        logger.warning("logging configuration not applied: %s", exc)
+        return
+    monitoring = settings.monitoring
+    configure_logging(
+        level=monitoring.log_level,
+        log_file=monitoring.log_file,
+        json_logs=monitoring.json_logs,
+    )
+
+
 # -- commands ---------------------------------------------------------------
 def cmd_doctor(args: argparse.Namespace) -> int:
     from .app import doctor
@@ -64,15 +109,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_markets(args: argparse.Namespace) -> int:
     from .clients.clob import PolymarketCLOBClient
-    from .http import ResilientSession
 
     settings = _settings(args)
-    session = ResilientSession(
-        timeout_s=settings.network.request_timeout_s,
-        max_retries=settings.network.max_retries,
-        rate_limit_per_s=settings.network.rate_limit_per_s,
-        proxy=settings.network.proxy,
-    )
+    session = _session(settings)
     client = PolymarketCLOBClient(settings.network.clob_host, session)
     markets, _cursor = client.list_markets(limit=args.limit)
     payload = [
@@ -92,22 +131,16 @@ def cmd_markets(args: argparse.Namespace) -> int:
 
 def cmd_book(args: argparse.Namespace) -> int:
     from .clients.clob import PolymarketCLOBClient
-    from .http import ResilientSession
 
     settings = _settings(args)
-    session = ResilientSession(
-        timeout_s=settings.network.request_timeout_s,
-        max_retries=settings.network.max_retries,
-        rate_limit_per_s=settings.network.rate_limit_per_s,
-        proxy=settings.network.proxy,
-    )
+    session = _session(settings)
     client = PolymarketCLOBClient(settings.network.clob_host, session)
     book = client.get_book(args.token)
     _print_json(
         {
             "token_id": book.token_id,
-            "mid": str(book.mid) if book.mid else None,
-            "spread": str(book.spread) if book.spread else None,
+            "mid": str(book.mid) if book.mid is not None else None,
+            "spread": str(book.spread) if book.spread is not None else None,
             "imbalance": book.imbalance(),
             "bids": [{"price": str(l.price), "size": str(l.size)} for l in book.bids[:10]],
             "asks": [{"price": str(l.price), "size": str(l.size)} for l in book.asks[:10]],
@@ -272,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    configure_logging(level="INFO")
+    _configure_logging(args)
     try:
         return int(args.func(args))
     except PMBotError as exc:

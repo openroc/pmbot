@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-14T08:07:47+00:00`
+- Generated: `2026-12-14T10:01:19+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,12 +10,12 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 184 |
-| passed | 184 |
+| tests collected | 215 |
+| passed | 215 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 7.147 s |
+| duration | 7.598 s |
 
 ### Test files
 
@@ -29,7 +29,8 @@
 | `tests/test_guards.py` | 11/11 passed | |
 | `tests/test_http.py` | 9/9 passed | |
 | `tests/test_live_path.py` | 6/6 passed | |
-| `tests/test_marketdata.py` | 6/6 passed | |
+| `tests/test_low_regressions.py` | 30/30 passed | |
+| `tests/test_marketdata.py` | 7/7 passed | |
 | `tests/test_monitoring.py` | 4/4 passed | |
 | `tests/test_paper_broker.py` | 8/8 passed | |
 | `tests/test_regressions.py` | 73/73 passed | |
@@ -52,7 +53,7 @@ No failing tests.
 
 ## Determinism check
 
-- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `433ef327e03ee8b1`).
+- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `80ff39d75b5833aa`).
 
 ## Environment constraints
 

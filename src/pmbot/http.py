@@ -142,6 +142,9 @@ class ResilientSession:
         self.session.headers.update({"User-Agent": user_agent, "Accept": "application/json"})
         if proxy:
             self.session.proxies.update({"http": proxy, "https": proxy})
+        # "requests" counts every response received, "retries" every extra attempt,
+        # "failures" every request that ended without a usable response (transport
+        # errors, exhausted retries, 429, 5xx and non-retryable 4xx alike).
         self.stats = {"requests": 0, "retries": 0, "failures": 0}
 
     # -- public API --------------------------------------------------------
@@ -202,12 +205,15 @@ class ResilientSession:
                     continue
                 # Non-retryable or retries exhausted -> decide how to surface it.
                 if raw.status_code == 429:
+                    self.stats["failures"] += 1
                     self.breaker.record_failure()
                     raise RateLimitError(f"rate limited by {url} (HTTP 429) after {attempt + 1} attempt(s)")
                 if raw.status_code >= 500:
+                    self.stats["failures"] += 1
                     self.breaker.record_failure()
                     raise TransportError(f"server error {raw.status_code} from {url}")
                 self.breaker.record_success()
+                self.stats["failures"] += 1
                 raise ApiError(
                     f"API error {raw.status_code} from {method} {url}: {raw.text[:400]}",
                     status_code=raw.status_code,

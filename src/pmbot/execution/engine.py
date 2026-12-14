@@ -167,8 +167,17 @@ class ExecutionEngine:
             self.risk.apply_fill(fill)
             self._publish_fill(fill)
         result.fills = fills
-        result.ok = bool(fills) and fills[0].size >= order.size
-        result.reason = "" if result.ok else "partially filled"
+        filled = result.filled_size
+        result.ok = bool(fills) and filled >= order.size
+        if not fills:
+            # An order that did not fill at all is a different event from an
+            # order that filled partially: "partially filled" made a dead
+            # order look like a normal outcome.
+            result.reason = "not filled"
+            result.rule = "not_filled"
+        elif not result.ok:
+            result.reason = f"partially filled ({filled} of {order.size})"
+            result.rule = "partially_filled"
         if fills:
             self.stats["filled"] += 1
         if ack.status is OrderStatus.MATCHED:

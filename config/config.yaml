@@ -14,7 +14,6 @@ token_ids: []
 network:
   clob_host: "https://clob.polymarket.com"
   gamma_host: "https://gamma-api.polymarket.com"
-  data_host: "https://data-api.polymarket.com"
   request_timeout_s: 10.0
   max_retries: 3
   backoff_base_s: 0.5

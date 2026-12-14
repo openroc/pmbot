@@ -47,9 +47,9 @@ loop:
       │                          max_poll_failures in a row → abort the run
       └─ recorder.append()       optional SQLite persistence
   classify the books:
-      fresh  = changed within max_staleness_s  → may be marked / stopped out
-      quiet  = older than max_staleness_s      → information only, still tradable
-      broken = older than max_book_age_s       → not traded on at all
+      fresh  = received locally within max_staleness_s → may be marked / stopped out
+      quiet  = content unchanged for more than max_staleness_s → information only, still tradable
+      broken = not received for more than max_book_age_s  → not traded on at all
   for each token:
       signal = strategy.on_book(context)
       if signal.is_actionable:
@@ -130,11 +130,24 @@ being traded, so guard checks use the exchange's grid rather than the default.
 
 Polls `/books` for all configured tokens, keeps a bounded history per token
 (`history_window`), and hands the current books to the strategy.
-`require_fresh(token_id)` raises when a book is older than `max_staleness_s`
-— the trading loop uses that to tell **fresh** books (which may be marked and
-may trigger a stop-loss) from **quiet** ones (the market did not move: still
-tradable, but no stop). A book older than `max_book_age_s` is broken and is
-not traded on at all. A *failed poll* is the signal for a broken feed.
+
+**Two clocks, never mixed.** The exchange stamps a book with the moment it
+last *changed*; that describes the *market*.  The local clock says how long
+ago *we* received the snapshot; that describes *our data*.  Freshness is
+judged locally (`age_seconds()`), because a clock we do not control must not
+decide whether our data is usable - a clock that runs behind silently
+disables the staleness protection, a clock that runs ahead stops the bot
+from trading.  "The market did not move" is tracked separately
+(`change_age_seconds()`) by comparing consecutive snapshots; the exchange
+timestamp only seeds the first observation, corrected by an estimated clock
+offset.
+
+`require_fresh(token_id)` raises when the snapshot was received more than
+`max_staleness_s` ago — the trading loop uses that to tell **fresh** books
+(which may be marked and may trigger a stop-loss) from **quiet** ones (the
+market did not move: still tradable, but no stop). A book we have not received
+for more than `max_book_age_s` is broken and is not traded on at all. A
+*failed poll* is the signal for a broken feed.
 
 ### `marketdata/recorder.py`
 
@@ -199,7 +212,10 @@ system has to change.
   paper-broker chain, with `wait_for_fills=False` so the synchronous venue does
   not introduce artificial waits.
 * `metrics.py` — return, max drawdown, Sharpe, Sortino, win rate, profit
-  factor, turnover, exposure ratio, fee total, and order/risk counters.
+  factor, turnover, fee total, and order/risk counters, plus two exposure
+  measures that mean what they say: `time_in_market` (the share of steps in
+  which a position was open) and `avg_gross_exposure` (the average gross
+  position value as a fraction of equity).
 
 ### `monitoring.py` — ErrorMonitor
 

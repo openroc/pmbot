@@ -80,7 +80,7 @@ Useful lines:
 | `ALERT error_rate: ...` | the error monitor raised an alert (carries the cumulative count and the duration of the problem) |
 | `KILL SWITCH engaged: ...` | trading has been halted automatically |
 | `stop-loss executed for <token>` | a defensive stop flattened a position |
-| `heartbeat: N iteration(s), books X/Y (fresh F, quiet Q, quiet polls P), …` | progress line, printed at least every 60 s |
+| `heartbeat: N iteration(s), books X/Y (fresh F, quiet Q, quiet polls P), …` | progress line, printed at least every `monitoring.heartbeat_interval_s` (default 30 s) |
 | `market quiet: N of M book(s) unchanged for more than Xs` | the feed is alive but the market did not move — informational, not an error |
 | `still failing: N '<kind>' error(s) in total over Xs` | a failure that already raised an alert is still going on (reported every 50 suppressed errors) |
 | `no order book for token …` | this token's market has ended (logged once per token) |
@@ -126,7 +126,14 @@ error**: an unchanged book is reported in the heartbeat and in the
 
 `app.status()` (and the JSON summary printed by `pmbot paper` / `pmbot live`)
 contains the error counters: `errors` (total), `error_kinds` (per category),
-`poll_failures` and `quiet_polls`.
+`poll_failures` and `quiet_polls`, plus the transport counters
+`http_requests` and `http_failures` (a request that ended without a usable
+response: timeout, 429, 5xx, non-retryable 4xx).
+
+The command-line tools use the same logging configuration as the bot:
+`monitoring.log_level`, `monitoring.log_file` and `monitoring.json_logs` apply
+to `pmbot doctor`, `markets`, `book`, `simulate` and `backtest` as well, and
+`PMBOT_LOG_LEVEL` / `PMBOT_LOG_FILE` override them.
 
 A live snapshot is available via `app.monitor.snapshot()`.
 

@@ -38,7 +38,10 @@ class Metrics:
     avg_win: float = 0.0
     avg_loss: float = 0.0
     total_fees: float = 0.0
-    exposure_ratio: float = 0.0
+    # Fraction of steps in which the run actually held a position.
+    time_in_market: float = 0.0
+    # Average gross exposure (sum of |position value|) as a fraction of equity.
+    avg_gross_exposure: float = 0.0
     turnover: float = 0.0
     orders_submitted: int = 0
     orders_blocked: int = 0
@@ -61,7 +64,8 @@ class Metrics:
             "avg_win": self.avg_win,
             "avg_loss": self.avg_loss,
             "total_fees": self.total_fees,
-            "exposure_ratio": self.exposure_ratio,
+            "time_in_market": self.time_in_market,
+            "avg_gross_exposure": self.avg_gross_exposure,
             "turnover": self.turnover,
             "orders_submitted": self.orders_submitted,
             "orders_blocked": self.orders_blocked,
@@ -127,7 +131,8 @@ def compute_metrics(
     trades: Sequence[Trade],
     *,
     periods_per_year: float = 252.0,
-    exposure_ratio: float = 0.0,
+    time_in_market: float = 0.0,
+    avg_gross_exposure: float = 0.0,
     orders_submitted: int = 0,
     orders_blocked: int = 0,
     risk_violations: int = 0,
@@ -145,7 +150,8 @@ def compute_metrics(
     metrics.max_drawdown = max_drawdown(equity_curve)
     metrics.sharpe = sharpe_ratio(equity_curve, periods_per_year)
     metrics.sortino = sortino_ratio(equity_curve, periods_per_year)
-    metrics.exposure_ratio = exposure_ratio
+    metrics.time_in_market = time_in_market
+    metrics.avg_gross_exposure = avg_gross_exposure
     metrics.orders_submitted = orders_submitted
     metrics.orders_blocked = orders_blocked
     metrics.risk_violations = risk_violations

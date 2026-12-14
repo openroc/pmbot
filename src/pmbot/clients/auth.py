@@ -49,12 +49,19 @@ class Credentials:
         )
 
     def masked(self) -> dict[str, Any]:
-        """Redacted view, safe for logs and status output."""
+        """Redacted view, safe for logs and status output.
+
+        Only a short *prefix* is shown and never a suffix: a secret that is
+        13 characters long used to leak 8 of them (61%), and the output
+        ends up in CI logs.  Short values are masked completely.
+        """
 
         def mask(value: str | None) -> str | None:
             if not value:
                 return None
-            return f"{value[:4]}...{value[-4:]}" if len(value) > 12 else "***"
+            if len(value) < 16:
+                return "***"
+            return f"{value[:4]}... ({len(value)} chars)"
 
         return {
             "private_key": mask(self.private_key),

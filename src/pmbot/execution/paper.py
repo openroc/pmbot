@@ -117,13 +117,18 @@ class PaperBroker(Broker):
             fills=[fill] if filled_size > 0 else [],
         )
         self._states[order.client_order_id] = state
+        # Every accepted order gets its own exchange id.  A constant id made
+        # it impossible to tell two paper orders apart in the logs and in the
+        # recorded data.
+        exchange_order_id = f"paper-{self._counter}"
+        self._counter += 1
         logger.debug(
             "paper fill %s %s %s @ %s (%s shares, latency %dms)",
             order.side.value, order.token_id[:8], order.size, avg_price, filled_size, latency,
         )
         return OrderAck(
             client_order_id=order.client_order_id,
-            exchange_order_id=f"paper-{self._counter}",
+            exchange_order_id=exchange_order_id,
             status=status,
             filled_size=filled_size,
             avg_price=avg_price,

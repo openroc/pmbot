@@ -39,10 +39,31 @@ def test_require_fresh_raises_for_unknown_token(settings):
         collector.require_fresh("NOPE")
 
 
-def test_stale_book_is_rejected(settings):
+def test_freshness_is_measured_from_the_local_receive_time(settings):
+    """A book we just received is fresh - whatever the exchange timestamp says.
+
+    The CLOB stamps a book with the moment it last *changed*, so an old
+    timestamp means "the market is quiet", not "our data is broken".  Judging
+    freshness with the exchange clock made the bot refuse to trade (and made
+    the protection depend on a clock we do not control).
+    """
     old = make_book(timestamp=int((time.time() - 60) * 1000))
     collector, _ = collector_for(settings, books=lambda _t, _n: {"TOK": old})
     collector.poll_once()
+    assert not collector.is_stale("TOK")
+    assert collector.require_fresh("TOK").token_id == "TOK"
+    assert collector.age_seconds("TOK") < 1.0
+
+
+def test_book_becomes_stale_when_the_feed_stops(settings):
+    """Once polling stops, our data ages - with the local clock."""
+    collector, _ = collector_for(settings)
+    collector.poll_once()
+    assert not collector.is_stale("TOK")
+
+    # Pretend the snapshot was received a long time ago.
+    collector._received_at["TOK"] -= settings.market_data.max_staleness_s + 1.0
+
     assert collector.is_stale("TOK")
     with pytest.raises(StaleDataError):
         collector.require_fresh("TOK")

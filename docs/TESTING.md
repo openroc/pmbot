@@ -19,7 +19,7 @@ The suite is offline: no test touches the network. Every HTTP interaction is
 mocked at the transport level, and the live-exchange code path is exercised
 through a stubbed `py-clob-client`.
 
-**Current status: 184 tests, 184 passed, 0 failed, 0 errors, 0 skipped.**
+**Current status: 215 tests, 215 passed, 0 failed, 0 errors, 0 skipped.**
 
 ---
 
@@ -36,11 +36,12 @@ through a stubbed `py-clob-client`.
 | `tests/test_paper_broker.py` | 8 | limit-price correctness (a limit is never violated), partial fills, VWAP of the filled part, resting remainder, sweep pricing for larger orders, cancellation |
 | `tests/test_engine.py` | 9 | the full safety chain, every rejection rule, retry behaviour, auth errors failing fast, kill switch after consecutive failures, fill collection |
 | `tests/test_simulation.py` | 11 | deterministic generation, tick-grid alignment, scenario differences, backtest accounting, metrics maths, drawdown, Sharpe/Sortino |
-| `tests/test_marketdata.py` | 6 | polling, staleness detection, history window, recorder round-trip |
+| `tests/test_marketdata.py` | 7 | polling, freshness measured from the **local receive time**, stale-feed detection, history window, recorder round-trip |
 | `tests/test_monitoring.py` | 4 | error counters, sliding window, alert threshold, webhook delivery |
 | `tests/test_live_path.py` | 6 | the live broker against a stubbed exchange: order building, signing call, ack parsing, empty `associate_trades` payloads, cancellation |
 | `tests/test_app.py` | 4 | trading loop wiring, stop-loss execution, shutdown cancelling open orders, `doctor` report |
 | `tests/test_cli.py` | 4 | `simulate`, `doctor`, argument parsing, exit codes (including the `live` refusal without `--yes`) |
+| `tests/test_low_regressions.py` | 30 | one test per Low defect reported in `CODE_REVIEW.md` (L1–L13): not-filled vs. partially-filled attribution, unique paper order ids, backtest metric names and true exposure semantics, reversal position tracking, secret masking, unknown strategy parameters rejected, HTTP failure counters and their exposure in `status()`, CLI log/backoff configuration, removal of the unimplemented `data_host` knob, `history_window` validation, zero-priced book output, and freshness measured from the local receive time |
 | `tests/test_regressions.py` | 73 | one test per defect reported in `CODE_REVIEW.md` (H1–H3, M1–M8, R1–R9, P1–P7, F1–F5): order-id correlation, close pricing, gross exposure, sizing rules, config errors, alert storms, backtest equity, metric names, doctor tri-state, CLI option position, config source in errors, empty order books, loop heartbeat, live-token helper, position-aware strategy, entry-relative stop-loss, limit-reachable depth, size-rejection attribution, always-closable positions, profit-target edge gate, partial-exit accounting, quiet market vs. broken feed, feed failure abort, heartbeat fresh/quiet counters, error counters in the status summary, persistent-failure reports, recorded paper fills |
 
 ---
