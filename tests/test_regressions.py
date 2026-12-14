@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import pytest
 
-from pmbot.app import TradingApp
+from pmbot.app import TradingApp, doctor
 from pmbot.cli import main
 from pmbot.clients.clob import PolymarketCLOBClient
 from pmbot.config import RiskConfig, Settings
@@ -539,3 +539,61 @@ def test_close_without_a_position_is_rejected(settings):
     assert result.ok is False
     assert result.rule == "nothing_to_close"
     assert broker.orders == []
+
+
+# ---------------------------------------------------------------------------
+# doctor - a broken import chain is not the same as "not installed"
+# ---------------------------------------------------------------------------
+def _doctor_with_import_error(monkeypatch, settings, error: BaseException) -> dict:
+    """Run ``doctor`` while ``import py_clob_client`` raises ``error``."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "py_clob_client":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    return doctor(settings, check_network=False)
+
+
+def _py_clob_client_check(report: dict) -> dict:
+    return next(check for check in report["checks"] if check["name"] == "py-clob-client")
+
+
+def test_doctor_reports_a_broken_install_instead_of_a_missing_package(settings, monkeypatch):
+    """An ABI mismatch used to be reported as "not installed".
+
+    That is exactly what happened after a venv was re-created with a different
+    Python version: pip listed py-clob-client as satisfied while
+    ``pydantic_core`` could not be imported.
+    """
+    error = ImportError(
+        "cannot import name 'ArgsKwargs' from 'pydantic_core._pydantic_core' (unknown location)"
+    )
+    entry = _py_clob_client_check(_doctor_with_import_error(monkeypatch, settings, error))
+
+    assert entry["ok"] is False
+    assert "not importable" in entry["detail"]
+    assert "ArgsKwargs" in entry["detail"]
+    assert "not installed" not in entry["detail"]
+
+
+def test_doctor_names_a_missing_dependency(settings, monkeypatch):
+    """A missing transitive dependency is reported with its own name."""
+    error = ModuleNotFoundError("No module named 'pydantic_core'", name="pydantic_core")
+    entry = _py_clob_client_check(_doctor_with_import_error(monkeypatch, settings, error))
+
+    assert entry["ok"] is False
+    assert "dependency 'pydantic_core' is missing" in entry["detail"]
+
+
+def test_doctor_still_reports_a_package_that_is_really_missing(settings, monkeypatch):
+    """The genuine "not installed" case keeps its original wording."""
+    error = ModuleNotFoundError("No module named 'py_clob_client'", name="py_clob_client")
+    entry = _py_clob_client_check(_doctor_with_import_error(monkeypatch, settings, error))
+
+    assert entry["ok"] is False
+    assert entry["detail"].startswith("not installed")

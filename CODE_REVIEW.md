@@ -456,13 +456,17 @@ position after: 3.5        <-- 永久无法平掉
 
 关于 R3 的一处更正：该数值本身并不虚高——每一条被拒信号都是真实的拒绝。问题在于**归因错误**，把"额度已满"说成"手数不足最小单量"。
 
+| 条目 | 现象 | 处置 | 位置 | 回归测试 |
+| --- | --- | --- | --- | --- |
+| **R4** | `doctor` 用 `except ImportError` 把**任何**导入失败都报成 `py-clob-client: not installed`。实测触发场景：`python -m venv .venv` 用 conda 3.11 覆盖了原本 3.12 的 venv 配置，而 site-packages 仍是 `*.cp312-*.pyd`，于是 `import py_clob_client` 抛 `ImportError: cannot import name 'ArgsKwargs' from 'pydantic_core._pydantic_core'`，而 pip 同时报告"已满足"——操作者会被告知去装一个其实已装好的包 | 区分三种情况：`ModuleNotFoundError` 且 `name` 为 `py_clob_client` → 「not installed」；`ModuleNotFoundError` 指向其它模块 → 「installed but dependency '<name>' is missing」；其余 `ImportError` → 「installed but not importable (<原始错误>)」。三种都保留 `ok: false` 与退出码语义 | `app.py` | 3 条（修复前 2 条失败，第 3 条为守护栏） |
+
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
 
-- 测试套件：**128 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 18/18 通过）；
+- 测试套件：**135 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 25/25 通过）；
 - 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；
-- 确定性检查：同种子连跑两次输出一致（sha256[:16] = `877912bebb1c1d22`）；
+- 确定性检查：同种子连跑两次输出一致（sha256[:16] = `c4c54aa682889009`）；
 - 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。
 
 ### 修复后仍然存在的边界

@@ -356,10 +356,29 @@ def doctor(settings: Settings, *, check_network: bool = True) -> dict[str, Any]:
 
     try:
         import py_clob_client  # noqa: F401
-
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] == "py_clob_client":
+            add("py-clob-client", False, "not installed - live order placement is unavailable")
+        else:
+            # The package is installed but one of its dependencies is not:
+            # telling the operator to "install py-clob-client" would send them
+            # down the wrong path.
+            add(
+                "py-clob-client",
+                False,
+                f"installed but dependency {exc.name!r} is missing - live order placement is unavailable",
+            )
+    except ImportError as exc:
+        # Installed but not importable (compiled extensions built for another
+        # Python version, ABI mismatch, half-removed package).  This is not the
+        # same as "not installed", and the fix is different.
+        add(
+            "py-clob-client",
+            False,
+            f"installed but not importable ({exc}) - live order placement is unavailable",
+        )
+    else:
         add("py-clob-client", True, "installed")
-    except ImportError:
-        add("py-clob-client", False, "not installed - live order placement is unavailable")
 
     if check_network:
         try:
