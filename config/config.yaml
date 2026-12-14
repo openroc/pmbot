@@ -27,7 +27,16 @@ network:
 
 market_data:
   poll_interval_s: 2.0
+  # Soft threshold: a book whose timestamp is older than this is reported as
+  # "the market is quiet" (the CLOB stamps a book with its last change) but
+  # it does NOT block trading.
   max_staleness_s: 15.0
+  # Hard threshold: a book older than this is treated as broken and is not
+  # traded on.
+  max_book_age_s: 3600.0
+  # How many consecutive failed polls are tolerated before the feed is
+  # declared broken and the run is aborted.
+  max_poll_failures: 5
   record: true
   db_path: "data/marketdata.sqlite"
   history_window: 200

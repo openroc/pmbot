@@ -77,13 +77,16 @@ Useful lines:
 | `not executed (<rule>): <reason>` | an order was blocked — `<rule>` is the limit that stopped it |
 | `risk block [<rule>] <reason>` | the portfolio-level risk manager rejected an action |
 | `order blocked by guard [<rule>]` | a pre-trade guard rejected the order |
-| `ALERT error_rate: ...` | the error monitor raised an alert |
+| `ALERT error_rate: ...` | the error monitor raised an alert (carries the cumulative count and the duration of the problem) |
 | `KILL SWITCH engaged: ...` | trading has been halted automatically |
 | `stop-loss executed for <token>` | a defensive stop flattened a position |
-| `heartbeat: N iteration(s), books X/Y, …` | progress line, printed at least every 60 s |
+| `heartbeat: N iteration(s), books X/Y (fresh F, quiet Q, quiet polls P), …` | progress line, printed at least every 60 s |
+| `market quiet: N of M book(s) unchanged for more than Xs` | the feed is alive but the market did not move — informational, not an error |
+| `still failing: N '<kind>' error(s) in total over Xs` | a failure that already raised an alert is still going on (reported every 50 suppressed errors) |
 | `no order book for token …` | this token's market has ended (logged once per token) |
 | `no order book for any of the … token(s)` | no configured token has a book — the run aborts |
-| `market data poll failed: …` | the market-data request failed (retrying) |
+| `market data poll failed (N in a row): …` | the market-data request failed (retrying; the run aborts after `market_data.max_poll_failures` in a row) |
+| `the market-data feed failed N consecutive polls …` | the feed is broken — the run stops instead of trading on a frozen picture |
 
 `monitoring.log_level: DEBUG` adds HTTP retry lines, tick-size lookup
 failures and detailed risk decisions.
@@ -97,15 +100,33 @@ failures and detailed risk decisions.
 `monitoring.error_threshold` (default 5) errors occur in that window, it logs
 
 ```
-ALERT error_rate: 5 errors in the last 300s (threshold 5) {...}
+ALERT error_rate: 5 errors in the last 300s (threshold 5); 5 'poll_failed' error(s) in total over 42s {...}
+```
+
+The alert carries the **cumulative** number of errors of that kind
+(`total_errors`) and how long the problem has been going on (`duration_s`),
+not just how many fired inside the window. While the window stays above the
+threshold the monitor does not raise a second alert, but it keeps reporting
+the failure every 50 suppressed errors:
+
+```
+still failing: 120 'poll_failed' error(s) in total over 63s (55 in the last 300s) - latest: ...
 ```
 
 and — if `monitoring.alert_webhook` is set — POSTs a JSON body
 (`kind`, `message`, `context`, `ts`) to that URL. Webhook delivery is
 best-effort: a failing webhook is logged and never interrupts trading.
 
-Error categories include `market_data`, `stale_data`, `order_submission`,
-`order_submission_retry`, `order_rejected`.
+Error categories include `poll_failed` (a failed market-data request),
+`market_data` (a missing book), `stale_book` (a book beyond
+`market_data.max_book_age_s`), `trading_loop`, `order_submission`,
+`order_submission_retry`, `order_rejected`. A **quiet market is not an
+error**: an unchanged book is reported in the heartbeat and in the
+`market quiet` line, never as `stale_data`.
+
+`app.status()` (and the JSON summary printed by `pmbot paper` / `pmbot live`)
+contains the error counters: `errors` (total), `error_kinds` (per category),
+`poll_failures` and `quiet_polls`.
 
 A live snapshot is available via `app.monitor.snapshot()`.
 

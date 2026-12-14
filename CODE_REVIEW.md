@@ -544,13 +544,44 @@ position after: 3.5        <-- 永久无法平掉
 
 回放脚本属于一次性分析工具，不入库；回归测试 `tests/test_regressions.py` 的 P1–P7 分组即为这五个根因的长期守护。
 
-**测试有效性核验**：本轮新增 **18 条**回归测试（P1–P7，`tests/test_regressions.py` + `tests/test_strategy.py`）。把 `src/pmbot` 切回上一版（`4eb797a`）运行这 18 条，**17 条失败**（唯一通过的是 `test_p1_an_entry_is_allowed_when_the_market_moves`——它是"闸门不能变成永不交易"的守护栏用例，前后都应通过）；切回修复版后 **18/18 通过**，全量套件 **174 passed**。
+**测试有效性核验**：本轮新增 **18 条**回归测试（P1–P7，`tests/test_regressions.py` + `tests/test_strategy.py`）。把 `src/pmbot` 切回上一版（`4eb797a`）运行这 18 条，**17 条失败**（唯一通过的是 `test_p1_an_entry_is_allowed_when_the_market_moves`——它是"闸门不能变成永不交易"的守护栏用例，前后都应通过）；切回修复版后 **18/18 通过**，当时全量套件 **174 passed**（9.5 节又新增 10 条，现为 **184 passed**）。
+
+### 9.5 补充修复：feed 故障与"市场安静"混为一谈 + 静默空转 + 告警风暴 + 成交没录下来
+
+背景：9.3 修好了"空盘口静默空转"，9.4 修好了执行链的机制性缺陷。跑通之后做了一次长时 paper 运行并逐条读日志，又暴露出**四个互相纠缠的接线层缺陷**——它们共同的特征是：**机器人不报错、不出声、看起来在正常交易，实际上要么在空转、要么把故障当成了行情、要么把关键证据丢掉了。**
+
+#### 根因与修复
+
+| 条目 | 现象 | 处置 | 位置 | 回归测试 |
+| --- | --- | --- | --- | --- |
+| **F1** | **feed 故障与"市场安静"被同一个信号表达**：CLOB 的 `timestamp` 是**盘口最后一次变化的时刻**，不是请求时刻。市场没人交易 → 时间戳很旧 → 旧代码把它当"数据坏了"，直接**阻断入场**。于是"今天没人下注"和"接口挂了"这两种完全相反的情况被同一套阈值处理，前者导致机器人无脑拒单，后者（真正该报警的）反而混在行情里 | 拆成两个独立信号：**`poll_failed`**（轮询失败＝feed 故障）与 **`book_age`**（盘口时间戳陈旧＝市场安静）。盘口年龄分三级：**fresh**（≤ `max_staleness_s`，默认 30 s）→ 可 mark、可触发止损；**quiet**（> 软阈值）→ **仅信息性，仍可入场**，但不可触发止损；**broken**（> `max_book_age_s`，默认 3600 s）→ 数据确实坏了，完全不交易。入场数据源改为**上一次成功轮询返回的盘口**（`self._last_received`）——成功轮询即证明 feed 活着，旧时间戳只说明市场没动 | `app.py`、`config.py`、`config.yaml` | F1 3 条 |
+| **F2** | **feed 故障本身也不报警**：轮询异常被 catch 后只写 `_last_error`，累计计数从不输出，"接口挂了 3 小时"和"一切正常"在日志里长得一样 | 新增 `_check_feed()`：连续失败达 `max_poll_failures`（默认 5）次即抛 `PMBotError` 中止运行；每次失败记 `monitor.record_error("poll_failed", …)` 并累加 `_poll_failures` / `_poll_failure_streak`，成功一次即清零 streak | `app.py` | F2 2 条 |
+| **F3** | **心跳不含"新鲜度"，静默空转换个马甲回归**：心跳只打 `books 2/2`，操作者看不出这 2 本盘口是刚更新还是 10 分钟前的 | 心跳格式改为 `books %d/%d (fresh %d, quiet %d, quiet polls %d), poll failures %d, errors %d, …`；另加 `_log_quiet_market()`，市场安静时每 60 s 一条 **INFO**（不是错误），把"安静"和"坏了"在日志上彻底分开 | `app.py` | F3 2 条 |
+| **F4** | **告警只报边沿，累计信息全丢**：同一类错误连续发生时，告警文案只有错误本身，看不出"已经错了几次、持续多久"；而窗口内**被抑制**的错误完全不留痕，于是出现"2400+ 次错误、日志里一条记录都没有" | `ErrorMonitor` 记录 `first_seen`，告警文案带上累计次数与持续时长（`N 'kind' error(s) in total over Xs`，context 含 `total_errors` / `kind` / `duration_s`）；窗口持续超阈值时，每 `report_every`（50）次被抑制错误补打一条 `still failing: …` WARNING；新增 `kind_stats()`（每类总数 + 首见时间 + 持续时长） | `monitoring.py` | F4 2 条 |
+| **F5** | **纸面成交根本没进数据库**：`MarketDataRecorder` 只录快照，`fills` 表一直是空的，回放无法复盘"到底成交了什么、什么价" | `ExecutionEngine` 新增 keyword-only `on_fill` 回调，`execute()` 收集到成交后逐笔 `_publish_fill()`（**异常隔离**，回调炸了不影响交易）；`TradingApp` 传入 `on_fill=self._record_fill`，把成交写进 `data/paper.sqlite` 的 `fills` 表 | `execution/engine.py`、`app.py`、`marketdata/recorder.py` | F5 1 条 |
+
+#### 顺带修掉的一个性能问题
+
+接上 `record_fill` 之后，每笔成交都要提交一次事务，于是测出录制器的真实开销：**默认 `PRAGMA synchronous=FULL` 下每次提交约 190 ms**——比轮询间隔（2 s）的 1/10 还大，录制功能本身就是最大的性能瓶颈。改用 WAL + `synchronous=NORMAL` 后降到 **约 0.13 ms/次**（约 1500 倍）。
+
+代价要说清楚：**断电可能丢失最后几笔事务**。WAL 下数据库本身不会损坏，只是丢尾部数据。对"复盘用"的录制器这个取舍是合适的，但如果将来把录制器用在审计留痕上，必须改回 `FULL`。
+
+#### 关键设计取舍
+
+- **为什么"市场安静"仍然允许入场**：安静只说明最近没人改价，不代表数据是坏的。而"允许入场但不允许触发止损"看起来别扭，其实恰好是安全的那一侧——止损**必须**基于新鲜价格，否则会在一个已经过时很久的价位上把仓位砍掉。
+- **为什么入场用上一次成功轮询的盘口**：一次成功轮询已经证明 feed 活着；此后时间戳不更新只说明市场没动。没有理由因为"没动"就拒绝交易。
+- **为什么 `step()` 保持无参签名**：M5 的既有回归测试 monkeypatch 了零参 `step()`，改成传参会破坏既有契约。改用实例字段 `self._last_received` 传递数据。
+- **为什么新增 `max_book_age_s` 而不是收紧 `max_staleness_s`**：硬限放宽到 3600 s（修复前 15 s 即阻断），既落地了"安静不阻断"，又为"市场早已结束 / 盘口冻结"留了安全网。
+
+#### 测试有效性核验
+
+本轮新增 **10 条**回归测试（F1–F5，`tests/test_regressions.py`）。把 `src` 与 `config` 用 `git stash push -- src config` 回退到 `c607b17` 运行这 10 条，**9 条失败**；唯一通过的是 `test_f1_a_quiet_book_does_not_trigger_a_stop_loss`——它是"安静 ≠ 故障"的守护栏用例，语义前后都应通过。`git stash pop` 恢复修复版后全量 **184 passed**。
 
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
 
-- 测试套件：**174 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 63/63 通过，`tests/test_strategy.py` 11/11 通过）；
+- 测试套件：**184 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 73/73 通过，`tests/test_strategy.py` 11/11 通过）；
 - 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出。修复前后对比：calm 由 20 笔 / +4.09% / 最大回撤 7.92% 变为 **27 笔 / +1.75% / 最大回撤 1.30%**（Sharpe 0.320 → 0.877）；volatile 由 6 笔 / −6.51% / 最大回撤 32.61% 变为 **9 笔 / −1.56% / 最大回撤 3.72%**；
 - 确定性检查：同种子连跑两次输出一致（sha256[:16] = `433ef327e03ee8b1`）；
 - 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成；
@@ -564,6 +595,9 @@ position after: 3.5        <-- 永久无法平掉
 - 第 8 节列出的未覆盖范围（真实撮合与手续费模型、真实 `/book` 字段单位、多线程并发）**不在本次修复目标内**，状态不变。
 - 13 个 Low 项未修复，其中包含"零成交被报成部分成交""纸面成交 ID 不唯一""掩码泄露 8 位密钥"等，建议后续单独排期。
 - **平仓仍会被拆成多单**：限价只能吃到触价档位的流动性，一笔 500 股的仓位需要多次平仓才能清掉（每次都重新跨价差）。这是纸面撮合模型的简化所致，live 侧限价单会挂单等待，实际拆单次数应少于回放。
+- **录制器改用 `synchronous=NORMAL`**：写入提速约 1500 倍，但断电可能丢失最后几笔事务（WAL 下数据库不会损坏）。若将来录制器用于审计留痕，需改回 `FULL`。
+- **`max_book_age_s` 默认 3600 s 是安全网，不是市场活跃度判据**：市场彻底安静超过一小时后盘口仍会被判为 broken 而停止交易；调低会让"长期无人问津的冷门市场"被误判为坏数据。
+- **`quiet` 状态下不触发止损**：如果持仓所在的市场彻底安静，仓位不会被机器人主动平掉，只能等市场重新有价差变化或进程停止。这是"不基于过时价格砍仓"这一原则的直接后果，属有意为之。
 
 ---
 

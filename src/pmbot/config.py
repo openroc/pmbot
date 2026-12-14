@@ -45,6 +45,7 @@ FIELD_TYPES: dict[str, dict[str, Any]] = {
     "MarketDataConfig": {
         "poll_interval_s": float, "max_staleness_s": float, "record": bool,
         "db_path": str, "history_window": int,
+        "max_poll_failures": int, "max_book_age_s": float,
     },
     "StrategyConfig": {"name": str, "params": dict},
     "RiskConfig": {
@@ -121,13 +122,33 @@ class NetworkConfig:
 
 @dataclass
 class MarketDataConfig:
-    """Market-data collection settings."""
+    """Market-data collection settings.
+
+    Two very different things used to be measured by one number:
+
+    ``max_staleness_s``
+        *Soft* threshold.  The CLOB stamps a book with the moment it last
+        **changed**, so a book that is older than this limit usually means
+        "the market did not move", not "the data is broken".  It is reported
+        (heartbeat, quiet-market log) but it never blocks trading.
+
+    ``max_book_age_s``
+        *Hard* limit.  A book that is older than this is treated as broken
+        (the market probably ended long ago) and is not traded on.
+
+    ``max_poll_failures``
+        How many consecutive failed polls are tolerated before the
+        market-data feed is declared broken and the run is aborted.  This -
+        and not the book age - is what identifies a failing feed.
+    """
 
     poll_interval_s: float = 2.0
     max_staleness_s: float = 15.0
     record: bool = True
     db_path: str = "data/marketdata.sqlite"
     history_window: int = 200
+    max_poll_failures: int = 5
+    max_book_age_s: float = 3600.0
 
 
 @dataclass
@@ -257,6 +278,10 @@ class Settings:
             raise ConfigError("market_data.poll_interval_s must be > 0")
         if self.market_data.max_staleness_s <= self.market_data.poll_interval_s:
             raise ConfigError("market_data.max_staleness_s must exceed poll_interval_s")
+        if self.market_data.max_book_age_s <= self.market_data.max_staleness_s:
+            raise ConfigError("market_data.max_book_age_s must exceed max_staleness_s")
+        if self.market_data.max_poll_failures < 1:
+            raise ConfigError("market_data.max_poll_failures must be >= 1")
         if self.execution.max_attempts <= 0:
             raise ConfigError("execution.max_attempts must be > 0")
         if self.execution.price_tick <= 0:

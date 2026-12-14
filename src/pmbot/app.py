@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable
 
@@ -26,7 +26,7 @@ from .http import ResilientSession
 from .logging_setup import configure_logging, context_filter, get_logger
 from .marketdata.collector import MarketDataCollector
 from .marketdata.recorder import MarketDataRecorder
-from .models import OrderBook, Portfolio
+from .models import Fill, OrderBook, Portfolio
 from .monitoring import ErrorMonitor
 from .risk.guards import GuardConfig, GuardSet
 from .risk.manager import RiskManager
@@ -59,6 +59,15 @@ class AppStatus:
     open_orders: int
     uptime_s: float
     last_error: str = ""
+    #: Total number of errors recorded since the start of the run.
+    errors: int = 0
+    #: Errors per category (``poll_failed``, ``market_data``, ...).
+    error_kinds: dict[str, int] = field(default_factory=dict)
+    #: Number of failed market-data polls since the start of the run.
+    poll_failures: int = 0
+    #: Number of iterations in which at least one book was older than
+    #: ``market_data.max_staleness_s`` (a quiet market, not a broken feed).
+    quiet_polls: int = 0
 
 
 class TradingApp:
@@ -111,13 +120,27 @@ class TradingApp:
             )
         )
         self.broker = broker or self._build_broker()
-        self.engine = ExecutionEngine(self.broker, self.risk, self.guards, self.monitor, settings)
+        self.engine = ExecutionEngine(
+            self.broker, self.risk, self.guards, self.monitor, settings, on_fill=self._record_fill
+        )
         self.collector: MarketDataCollector | None = None
         self._started_at = time.time()
         self._stop = threading.Event()
         self._last_error = ""
         self._last_heartbeat = 0.0
         self._warned_missing_books: set[str] = set()
+        # Feed health: a failing *poll* is a broken feed, an old book is a
+        # quiet market.  The two are counted separately.
+        self._poll_failures = 0
+        self._poll_failure_streak = 0
+        self._quiet_polls = 0
+        self._quiet_book_count = 0
+        self._fresh_book_count = 0
+        self._last_quiet_log = 0.0
+        self._reported_stale_books: set[str] = set()
+        # Books of the last successful poll - the feed answered, so they may
+        # be traded on even when their timestamps are old (quiet market).
+        self._last_received: dict[str, OrderBook] | None = None
 
     # -- construction -------------------------------------------------------
     @staticmethod
@@ -179,23 +202,115 @@ class TradingApp:
             self.guards.set_tick_size(token_id, tick)
 
     # -- trading loop -------------------------------------------------------
+    def _record_fill(self, fill: Fill) -> None:
+        """Persist a fill so the recorded data can be replayed later.
+
+        Without this the ``fills`` table of the recorder stayed empty and no
+        paper trade could be reconstructed from the database.
+        """
+        if self.recorder is None:
+            return
+        try:
+            self.recorder.record_fill(fill)
+        except Exception:  # noqa: BLE001 - recording must not break trading
+            logger.exception("could not record fill %s", fill.order_client_id)
+
+    def _classify_books(
+        self, books: dict[str, OrderBook]
+    ) -> tuple[dict[str, OrderBook], dict[str, OrderBook]]:
+        """Split the books into *fresh* and *tradable* ones.
+
+        The CLOB stamps a book with the moment it last *changed*, so an old
+        timestamp normally means "the market did not move" - not "the data
+        is broken".  The two cases are handled differently:
+
+        *fresh*
+            the book changed within ``market_data.max_staleness_s``.  Only
+            these are used to mark positions and to trigger stop-losses: a
+            stop must never be triggered by a price the market has not
+            confirmed for a long time.
+        *tradable*
+            fresh books plus *quiet* ones.  A quiet book is still the
+            exchange's answer to a successful poll, so it may be traded on -
+            only a failing poll means the feed is broken.
+
+        A book that is older than ``market_data.max_book_age_s`` is treated
+        as broken (the market probably ended) and is not used at all.
+        """
+        settings = self.settings.market_data
+        fresh: dict[str, OrderBook] = {}
+        quiet: dict[str, OrderBook] = {}
+        for token_id, book in books.items():
+            age = self.collector.age_seconds(token_id) if self.collector else None
+            if age is None:
+                age = 0.0
+            if age > settings.max_book_age_s:
+                if token_id not in self._reported_stale_books:
+                    self._reported_stale_books.add(token_id)
+                    logger.warning(
+                        "book for token %s... is %.0fs old (hard limit %.0fs) - treating it "
+                        "as broken and not trading it",
+                        token_id[:12],
+                        age,
+                        settings.max_book_age_s,
+                    )
+                    self.monitor.record_error(
+                        "stale_book",
+                        f"book for token {token_id[:12]} is {age:.0f}s old "
+                        f"(hard limit {settings.max_book_age_s:.0f}s)",
+                        token_id=token_id,
+                    )
+                continue
+            if age > settings.max_staleness_s:
+                quiet[token_id] = book
+            else:
+                fresh[token_id] = book
+        self._fresh_book_count = len(fresh)
+        self._quiet_book_count = len(quiet)
+        if quiet:
+            self._quiet_polls += 1
+            self._log_quiet_market(quiet)
+        return fresh, {**fresh, **quiet}
+
+    def _log_quiet_market(self, quiet: dict[str, OrderBook]) -> None:
+        """Report that the market is quiet - information, not a failure."""
+        now = time.time()
+        if now - self._last_quiet_log < HEARTBEAT_INTERVAL_S:
+            return
+        self._last_quiet_log = now
+        ages = []
+        for token_id in quiet:
+            age = self.collector.age_seconds(token_id) if self.collector else None
+            if age is not None:
+                ages.append(age)
+        oldest = max(ages) if ages else 0.0
+        logger.info(
+            "market quiet: %d of %d book(s) unchanged for more than %.0fs (oldest %.0fs) - "
+            "the feed is alive, the market simply did not move",
+            len(quiet),
+            self._fresh_book_count + len(quiet),
+            self.settings.market_data.max_staleness_s,
+            oldest,
+        )
+
     def step(self) -> list[Any]:
-        """Run one trading iteration over the currently cached books."""
+        """Run one trading iteration over the books of the last successful poll.
+
+        The books come from the last poll that the exchange answered, so the
+        feed is alive; the age of their timestamps only says how long the
+        market has been quiet.
+        """
         results = []
         if self.collector is None:
             return results
-        # Only fresh books may be traded on, marked or stopped out on.
-        fresh: dict[str, OrderBook] = {}
-        for token_id, book in self.collector.latest_all().items():
-            try:
-                self.collector.require_fresh(token_id)
-            except PMBotError as exc:
-                self.monitor.record_error("stale_data", str(exc))
-                continue
-            fresh[token_id] = book
+        if self._last_received is not None:
+            books = dict(self._last_received)
+        else:
+            books = self.collector.latest_all()
+        fresh, tradable = self._classify_books(books)
 
         traded: set[str] = set()
-        for token_id, book in fresh.items():
+        for token_id, book in tradable.items():
             context = StrategyContext(
                 book=book,
                 portfolio=self.portfolio,
@@ -214,6 +329,8 @@ class TradingApp:
                 logger.info("not executed (%s): %s", result.rule, result.reason)
 
         # Defensive stops: flatten positions whose loss exceeds the limit.
+        # Only a *fresh* book may trigger a stop - an unchanged book is not a
+        # reason to close a position.
         marks = {
             token_id: book.mid
             for token_id, book in fresh.items()
@@ -235,11 +352,12 @@ class TradingApp:
         self._mark_positions(fresh)
         return results
 
-    def _mark_positions(self, fresh: dict[str, OrderBook] | None = None) -> None:
-        """Mark open positions with the latest *fresh* mid price."""
+    def _mark_positions(self, books: dict[str, OrderBook] | None = None) -> None:
+        """Mark open positions with the latest known mid price."""
         if self.collector is None:
             return
-        books = fresh if fresh is not None else self.collector.latest_all()
+        if books is None:
+            books = self.collector.latest_all()
         for token_id, position in self.portfolio.positions.items():
             book = books.get(token_id)
             if book is not None and book.mid is not None:
@@ -282,19 +400,32 @@ class TradingApp:
                 try:
                     received = collector.poll_once()
                 except PMBotError as exc:
+                    self._poll_failures += 1
+                    self._poll_failure_streak += 1
                     self._last_error = str(exc)
-                    self.monitor.record_error("market_data", str(exc))
-                    logger.warning("market data poll failed: %s", exc)
+                    self._last_received = {}
+                    self.monitor.record_error("poll_failed", str(exc))
+                    logger.warning(
+                        "market data poll failed (%d in a row): %s", self._poll_failure_streak, exc
+                    )
+                    self._check_feed(streak=self._poll_failure_streak, error=exc)
                     self._stop.wait(self.settings.market_data.poll_interval_s)
                     iterations += 1
                     continue
                 except Exception as exc:  # noqa: BLE001 - a hiccup must not kill the bot
+                    self._poll_failures += 1
+                    self._poll_failure_streak += 1
                     self._last_error = str(exc)
-                    self.monitor.record_error("market_data", str(exc))
+                    self._last_received = {}
+                    self.monitor.record_error("poll_failed", str(exc))
                     logger.exception("market data poll failed")
+                    self._check_feed(streak=self._poll_failure_streak, error=exc)
                     self._stop.wait(self.settings.market_data.poll_interval_s)
                     iterations += 1
                     continue
+                # The feed answered - it is alive again.
+                self._poll_failure_streak = 0
+                self._last_received = received
                 empty_polls = self._check_market_data(received, token_ids, empty_polls)
                 if empty_polls >= EMPTY_POLL_LIMIT:
                     raise PMBotError(
@@ -322,6 +453,21 @@ class TradingApp:
         return self.status()
 
     # -- loop diagnostics ---------------------------------------------------
+    def _check_feed(self, *, streak: int, error: Exception) -> None:
+        """Abort the run when the market-data feed keeps failing.
+
+        A broken feed is the one market-data failure that must stop the bot:
+        without fresh books every decision would be taken on a frozen
+        picture.  An *old* book is a quiet market and does not stop anything.
+        """
+        limit = self.settings.market_data.max_poll_failures
+        if streak < limit:
+            return
+        raise PMBotError(
+            f"the market-data feed failed {streak} consecutive polls (limit {limit}) - "
+            f"stopping instead of trading on a frozen picture; last error: {error}"
+        )
+
     def _check_market_data(
         self,
         received: dict[str, OrderBook],
@@ -360,6 +506,8 @@ class TradingApp:
         """Print what the loop is doing at least every :data:`HEARTBEAT_INTERVAL_S`.
 
         Without it a long paper session looks exactly like a frozen process.
+        The heartbeat also carries the fresh/quiet split of the books and the
+        error counters, so a run that does nothing but idle is visible.
         """
         now = time.time()
         if now - self._last_heartbeat < HEARTBEAT_INTERVAL_S:
@@ -367,11 +515,17 @@ class TradingApp:
         self._last_heartbeat = now
         status = self.status()
         logger.info(
-            "heartbeat: %d iteration(s), books %d/%d, orders submitted %d, blocked %d, "
+            "heartbeat: %d iteration(s), books %d/%d (fresh %d, quiet %d, quiet polls %d), "
+            "poll failures %d, errors %d, orders submitted %d, blocked %d, "
             "positions %d, equity %.2f, uptime %.0fs",
             iterations,
             books,
             tokens,
+            self._fresh_book_count,
+            self._quiet_book_count,
+            status.quiet_polls,
+            status.poll_failures,
+            status.errors,
             status.orders_submitted,
             status.orders_blocked,
             status.positions,
@@ -396,6 +550,7 @@ class TradingApp:
 
     # -- status -------------------------------------------------------------
     def status(self) -> AppStatus:
+        kinds = self.monitor.kind_stats()
         return AppStatus(
             mode=self.settings.mode,
             tokens=self.settings.token_ids,
@@ -408,6 +563,10 @@ class TradingApp:
             open_orders=len(self.guards.open_orders),
             uptime_s=time.time() - self._started_at,
             last_error=self._last_error,
+            errors=sum(int(v["total"]) for v in kinds.values()),
+            error_kinds={kind: int(v["total"]) for kind, v in kinds.items()},
+            poll_failures=self._poll_failures,
+            quiet_polls=self._quiet_polls,
         )
 
 

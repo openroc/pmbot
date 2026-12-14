@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from ..config import Settings
 from ..errors import ApiError, AuthError, PMBotError, RiskViolation, TransportError
@@ -67,6 +67,7 @@ class ExecutionEngine:
         *,
         sleep=time.sleep,
         wait_for_fills: bool = True,
+        on_fill: Callable[[Fill], None] | None = None,
     ) -> None:
         self.broker = broker
         self.risk = risk_manager
@@ -75,6 +76,9 @@ class ExecutionEngine:
         self.settings = settings
         self._sleep = sleep
         self.wait_for_fills = wait_for_fills
+        # Optional sink for executed fills (the market-data recorder uses it
+        # so that paper trades end up in the ``fills`` table).
+        self.on_fill = on_fill
         self.consecutive_failures = 0
         self.stats = {"submitted": 0, "filled": 0, "rejected": 0, "failed": 0, "blocked": 0}
 
@@ -161,6 +165,7 @@ class ExecutionEngine:
         fills = self._collect_fills(order, ack)
         for fill in fills:
             self.risk.apply_fill(fill)
+            self._publish_fill(fill)
         result.fills = fills
         result.ok = bool(fills) and fills[0].size >= order.size
         result.reason = "" if result.ok else "partially filled"
@@ -169,6 +174,15 @@ class ExecutionEngine:
         if ack.status is OrderStatus.MATCHED:
             self.guards.resolve_open(order.client_order_id)
         return result
+
+    def _publish_fill(self, fill: Fill) -> None:
+        """Hand a fill to the optional recorder callback."""
+        if self.on_fill is None:
+            return
+        try:
+            self.on_fill(fill)
+        except Exception:  # noqa: BLE001 - recording must not break trading
+            logger.exception("could not record fill %s", fill.order_client_id)
 
     def cancel_all_open(self) -> int:
         """Cancel every open order (used on shutdown / kill switch)."""

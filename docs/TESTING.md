@@ -19,7 +19,7 @@ The suite is offline: no test touches the network. Every HTTP interaction is
 mocked at the transport level, and the live-exchange code path is exercised
 through a stubbed `py-clob-client`.
 
-**Current status: 174 tests, 174 passed, 0 failed, 0 errors, 0 skipped.**
+**Current status: 184 tests, 184 passed, 0 failed, 0 errors, 0 skipped.**
 
 ---
 
@@ -41,7 +41,7 @@ through a stubbed `py-clob-client`.
 | `tests/test_live_path.py` | 6 | the live broker against a stubbed exchange: order building, signing call, ack parsing, empty `associate_trades` payloads, cancellation |
 | `tests/test_app.py` | 4 | trading loop wiring, stop-loss execution, shutdown cancelling open orders, `doctor` report |
 | `tests/test_cli.py` | 4 | `simulate`, `doctor`, argument parsing, exit codes (including the `live` refusal without `--yes`) |
-| `tests/test_regressions.py` | 63 | one test per defect reported in `CODE_REVIEW.md` (H1–H3, M1–M8, R1–R9, P1–P7): order-id correlation, close pricing, gross exposure, sizing rules, config errors, alert storms, backtest equity, metric names, doctor tri-state, CLI option position, config source in errors, empty order books, loop heartbeat, live-token helper, position-aware strategy, entry-relative stop-loss, limit-reachable depth, size-rejection attribution, always-closable positions, profit-target edge gate, partial-exit accounting |
+| `tests/test_regressions.py` | 73 | one test per defect reported in `CODE_REVIEW.md` (H1–H3, M1–M8, R1–R9, P1–P7, F1–F5): order-id correlation, close pricing, gross exposure, sizing rules, config errors, alert storms, backtest equity, metric names, doctor tri-state, CLI option position, config source in errors, empty order books, loop heartbeat, live-token helper, position-aware strategy, entry-relative stop-loss, limit-reachable depth, size-rejection attribution, always-closable positions, profit-target edge gate, partial-exit accounting, quiet market vs. broken feed, feed failure abort, heartbeat fresh/quiet counters, error counters in the status summary, persistent-failure reports, recorded paper fills |
 
 ---
 

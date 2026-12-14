@@ -43,19 +43,32 @@ to a broker is `execution/engine.py`.
 ```
 loop:
   collector.poll_once()          GET /books for all tokens
-      ├─ staleness check         book older than max_staleness_s → skip
+      ├─ on failure              record_error("poll_failed"); after
+      │                          max_poll_failures in a row → abort the run
       └─ recorder.append()       optional SQLite persistence
+  classify the books:
+      fresh  = changed within max_staleness_s  → may be marked / stopped out
+      quiet  = older than max_staleness_s      → information only, still tradable
+      broken = older than max_book_age_s       → not traded on at all
   for each token:
       signal = strategy.on_book(context)
       if signal.is_actionable:
           engine.execute(signal, book)         →  guards → risk → broker
+      fills → recorder.record_fill()           optional SQLite persistence
   risk.stop_loss_signals(marks)  →  flatten positions that breached the stop
   portfolio mark-to-market
   sleep(poll_interval_s)
 ```
 
 `market_data` failures do not kill the loop: the error is recorded by the
-`ErrorMonitor`, and the loop continues after one poll interval.
+`ErrorMonitor`, and the loop continues after one poll interval. Only
+**consecutive** failures (`market_data.max_poll_failures`) abort the run - a
+single hiccup must not kill a paper session.
+
+An **old book is not a broken feed**: the CLOB stamps a book with the moment
+it last changed, so an unchanged book usually means a quiet market. Such a
+book is reported (heartbeat, `market quiet` log line) and may still be traded
+on; it may not, however, trigger a stop-loss.
 
 ### Order path (`ExecutionEngine.execute`)
 
@@ -116,10 +129,18 @@ being traded, so guard checks use the exchange's grid rather than the default.
 ### `marketdata/collector.py`
 
 Polls `/books` for all configured tokens, keeps a bounded history per token
-(`history_window`), enforces `max_staleness_s`, and hands the current books to
-the strategy. `require_fresh(token_id)` raises when a book is too old — the
-trading loop treats that as `stale_data` and skips the token instead of trading
-on a stale price.
+(`history_window`), and hands the current books to the strategy.
+`require_fresh(token_id)` raises when a book is older than `max_staleness_s`
+— the trading loop uses that to tell **fresh** books (which may be marked and
+may trigger a stop-loss) from **quiet** ones (the market did not move: still
+tradable, but no stop). A book older than `max_book_age_s` is broken and is
+not traded on at all. A *failed poll* is the signal for a broken feed.
+
+### `marketdata/recorder.py`
+
+Append-only SQLite store for every snapshot **and every executed fill**. The
+app passes the recorder's `record_fill` to the execution engine, so paper
+trades end up in the `fills` table and can be replayed later.
 
 ### `strategy/`
 

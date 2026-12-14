@@ -52,6 +52,12 @@ class MarketDataRecorder:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # WAL + synchronous=NORMAL: commits do not fsync the whole database.
+        # The default (FULL) cost ~190 ms per snapshot on this machine, which
+        # is more than a tenth of the polling interval and slowed every paper
+        # run down; NORMAL still protects the database against corruption and
+        # only risks losing the very last transactions on a power loss.
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 

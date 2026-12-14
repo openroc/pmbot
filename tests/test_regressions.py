@@ -22,11 +22,12 @@ from pmbot.execution.broker import Broker, OrderAck, OrderState
 from pmbot.execution.engine import ExecutionEngine
 from pmbot.execution.live import LiveBroker
 from pmbot.models import BookLevel, Fill, Order, OrderBook, OrderStatus, Portfolio, Side
+from pmbot.marketdata.recorder import MarketDataRecorder
 from pmbot.monitoring import ErrorMonitor
 from pmbot.risk.guards import GuardConfig, GuardSet
 from pmbot.risk.manager import RiskManager
 from pmbot.simulation.backtest import BacktestEngine, _TradeTracker
-from pmbot.strategy.base import Action, Signal, StrategyContext
+from pmbot.strategy.base import Action, Signal, Strategy, StrategyContext
 from pmbot.strategy.strategies import OrderBookImbalanceStrategy
 
 from .conftest import make_book
@@ -1259,3 +1260,271 @@ def test_p5_a_close_above_the_max_order_size_is_still_allowed(settings):
 
     assert result.ok
     assert broker.orders[-1].size == Decimal("800")
+
+
+# ---------------------------------------------------------------------------
+# F1-F5: the findings of the paper-session log review
+#
+# The CLOB stamps a book with the moment it last *changed*.  A book that is
+# therefore old usually means "the market did not move" - it is not broken
+# data.  The old code treated it as broken data, refused to trade on it and
+# reported thousands of "stale_data" errors that buried the real problem.
+# ---------------------------------------------------------------------------
+class _RecordingStrategy(Strategy):
+    """Strategy that only remembers which books it was asked about."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[OrderBook] = []
+
+    def on_book(self, context: StrategyContext) -> Signal:
+        self.seen.append(context.book)
+        return Signal(action=Action.HOLD, token_id=context.book.token_id)
+
+
+class _AlwaysBuyStrategy(Strategy):
+    """Strategy that always buys at the touch - used to produce a fill."""
+
+    name = "always_buy"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[OrderBook] = []
+
+    def on_book(self, context: StrategyContext) -> Signal:
+        self.seen.append(context.book)
+        return Signal(
+            action=Action.BUY,
+            token_id=context.book.token_id,
+            price=context.book.best_ask,
+            confidence=1.0,
+        )
+
+
+class _FailingClient:
+    """CLOB double whose batch request fails a number of times."""
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.polls = 0
+
+    def get_books(self, token_ids):
+        self.polls += 1
+        if self.polls <= self.failures:
+            raise PMBotError("connection reset by peer")
+        return {tid: make_book(tid) for tid in token_ids}
+
+    def get_tick_size(self, token_id):
+        return Decimal("0.01")
+
+    def get_market(self, condition_id):  # pragma: no cover - unused here
+        raise NotImplementedError
+
+
+# -- F1: a quiet market is not a broken feed --------------------------------
+def test_f1_a_quiet_market_does_not_block_trading(settings):
+    """Before the fix a 60 s old book was refused as "stale data"."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.max_staleness_s = 5.0
+    settings.market_data.max_book_age_s = 3600.0
+
+    old_ts = int(time.time() * 1000) - 60_000
+    book = make_book("TOK", timestamp=old_ts)
+    strategy = _RecordingStrategy()
+    app = TradingApp(settings, strategy=strategy, client=FakeClient([book]))
+
+    collector = app.setup_collector(["TOK"])
+    collector.poll_once()
+    app.step()
+
+    # The strategy was asked about the book: a quiet market is tradable.
+    assert [b.token_id for b in strategy.seen] == ["TOK"]
+    assert app._quiet_book_count == 1
+    assert app._quiet_polls == 1
+    # ... and it is not reported as an error any more.
+    assert "stale_data" not in app.monitor.counters
+
+
+def test_f1_a_book_beyond_the_hard_limit_is_not_traded(settings):
+    """A book that is hours old is broken, not quiet - it must not be traded."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.max_staleness_s = 5.0
+    settings.market_data.max_book_age_s = 3600.0
+
+    old_ts = int(time.time() * 1000) - 7_200_000
+    book = make_book("TOK", timestamp=old_ts)
+    strategy = _RecordingStrategy()
+    app = TradingApp(settings, strategy=strategy, client=FakeClient([book]))
+
+    collector = app.setup_collector(["TOK"])
+    collector.poll_once()
+    app.step()
+
+    assert strategy.seen == []
+    assert app.monitor.counters["stale_book"] == 1
+
+
+def test_f1_a_quiet_book_does_not_trigger_a_stop_loss(settings):
+    """The age of a book may stop a stop-loss, but it must not trigger one."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.max_staleness_s = 5.0
+
+    old_ts = int(time.time() * 1000) - 60_000
+    book = make_book("TOK", bid="0.39", ask="0.40", timestamp=old_ts)
+    app = TradingApp(settings, strategy=_RecordingStrategy(), client=FakeClient([book]))
+
+    position = app.portfolio.position("TOK")
+    position.size = Decimal("500")
+    position.avg_price = Decimal("0.55")
+
+    collector = app.setup_collector(["TOK"])
+    collector.poll_once()
+    results = app.step()
+
+    assert results == []
+
+
+# -- F2: a broken feed is detected by consecutive failed polls ---------------
+def test_f2_consecutive_poll_failures_stop_the_run(settings):
+    """Before the fix a broken feed only produced an endless warning stream."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.poll_interval_s = 0.0
+    settings.market_data.max_poll_failures = 3
+
+    client = _FailingClient(failures=99)
+    app = TradingApp(settings, client=client)
+
+    with pytest.raises(PMBotError) as excinfo:
+        app.run(duration_s=5, max_iterations=50)
+
+    message = str(excinfo.value)
+    assert "feed failed" in message
+    assert "3 consecutive polls" in message
+    assert client.polls == 3
+    assert app.monitor.counters["poll_failed"] == 3
+
+
+def test_f2_a_single_failed_poll_does_not_stop_the_run(settings):
+    """One hiccup must not kill the bot - the feed recovered."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.poll_interval_s = 0.0
+    settings.market_data.max_poll_failures = 5
+
+    client = _FailingClient(failures=2)
+    app = TradingApp(settings, client=client)
+
+    status = app.run(duration_s=5, max_iterations=10)
+
+    assert status.poll_failures == 2
+    assert client.polls >= 3
+    assert status.errors >= 2
+    assert status.error_kinds.get("poll_failed") == 2
+
+
+# -- F3: the heartbeat has to show what the loop is doing --------------------
+def test_f3_the_heartbeat_reports_fresh_and_quiet_books(settings):
+    """A run that idles must not look like a run that works."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    settings.market_data.max_staleness_s = 5.0
+
+    book = make_book("TOK", timestamp=int(time.time() * 1000))
+    app = TradingApp(settings, client=FakeClient([book]))
+    collector = app.setup_collector(["TOK"])
+    collector.poll_once()
+    app.step()
+
+    records, handler, logger, previous_level = _capture()
+    try:
+        app._log_heartbeat(1, 1, 1)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    beats = [r.getMessage() for r in records if "heartbeat" in r.getMessage()]
+    assert beats
+    assert "fresh 1" in beats[-1]
+    assert "quiet 0" in beats[-1]
+    assert "errors 0" in beats[-1]
+
+
+# -- F4: errors have to be counted and reported with their duration ---------
+def test_f4_the_status_counts_the_errors(settings):
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = False
+    app = TradingApp(settings, client=FakeClient([make_book("TOK")]))
+
+    app.monitor.record_error("poll_failed", "boom")
+    app.monitor.record_error("market_data", "boom")
+
+    status = app.status()
+    assert status.errors == 2
+    assert status.error_kinds == {"poll_failed": 1, "market_data": 1}
+
+
+def test_f4_the_alert_reports_the_total_count_and_the_duration():
+    alerts = []
+    monitor = ErrorMonitor(threshold=2, window_s=60, on_alert=alerts.append)
+    monitor.record_error("poll_failed", "1")
+    monitor.record_error("poll_failed", "2")
+
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert.context["total_errors"] == 2
+    assert alert.context["kind"] == "poll_failed"
+    assert alert.context["duration_s"] >= 0.0
+    assert "2 'poll_failed' error(s) in total" in alert.message
+
+
+def test_f4_a_persistent_failure_is_reported_again(caplog):
+    """After the edge alert the failure must not go silent for thousands of errors."""
+    import logging
+
+    monitor = ErrorMonitor(threshold=2, window_s=60, report_every=5)
+    with caplog.at_level(logging.WARNING, logger="monitoring"):
+        for index in range(12):
+            monitor.record_error("poll_failed", f"boom {index}")
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("still failing" in message for message in messages)
+    assert monitor.suppressed_alerts >= 10
+
+
+# -- F5: the recorded fills must contain the paper trades --------------------
+def test_f5_paper_fills_are_recorded(settings, tmp_path):
+    """Before the fix ``record_fill`` had no call site: the table stayed empty."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.record = True
+    settings.market_data.db_path = str(tmp_path / "paper.sqlite")
+    settings.market_data.max_staleness_s = 5.0
+
+    book = make_book("TOK", bid="0.39", ask="0.40", bid_size="400", ask_size="400")
+    app = TradingApp(settings, strategy=_AlwaysBuyStrategy(), client=FakeClient([book]))
+    app.run(duration_s=1.0, max_iterations=1)
+
+    recorder = MarketDataRecorder(str(tmp_path / "paper.sqlite"))
+    try:
+        fills = list(recorder.iter_fills())
+        assert len(fills) >= 1
+        assert fills[0].token_id == "TOK"
+        assert fills[0].side is Side.BUY
+        assert fills[0].venue == "paper"
+        assert fills[0].size > 0
+        assert recorder.count("snapshots") >= 1
+    finally:
+        recorder.close()

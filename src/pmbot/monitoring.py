@@ -39,6 +39,10 @@ class ErrorMonitor:
         window_s: sliding window length in seconds.
         webhook: optional URL that receives a JSON POST on alert.
         on_alert: optional callback invoked for every alert.
+        report_every: how many suppressed errors may pass before a progress
+            report is logged.  An alert is raised on the *edge* of the
+            threshold; without a periodic report a long-running failure
+            would be silent after that single alert.
     """
 
     threshold: int = 5
@@ -46,6 +50,7 @@ class ErrorMonitor:
     webhook: str | None = None
     on_alert: Callable[[Alert], None] | None = None
     max_alerts: int = 200
+    report_every: int = 50
 
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     _events: deque[tuple[float, str]] = field(default_factory=deque, repr=False)
@@ -55,21 +60,37 @@ class ErrorMonitor:
     # per crossing instead of once per error.
     _alerted: bool = field(default=False, repr=False)
     suppressed_alerts: int = field(default=0, repr=False)
+    # First time each kind of error was seen - used to report how long a
+    # problem has been going on, not just how often it fired.
+    _first_seen: dict[str, float] = field(default_factory=dict, repr=False)
 
     def record_error(self, kind: str, detail: str = "", **context: Any) -> int:
-        """Record one error; returns the number of errors in the current window."""
+        """Record one error; returns the number of errors in the current window.
+
+        The alert carries the *cumulative* number of errors of this kind and
+        how long the problem has been going on.  While the window stays above
+        the threshold a progress report is logged every
+        :attr:`report_every` suppressed errors, so a failure that lasts
+        thousands of iterations does not go silent after one alert.
+        """
         now = time.time()
         with self._lock:
             self.counters[kind] += 1
             self._events.append((now, kind))
             self._prune(now)
             window_count = len(self._events)
+            first_seen = self._first_seen.setdefault(kind, now)
+            total = self.counters[kind]
+            duration_s = now - first_seen
             alert_now = False
+            report_now = False
             if window_count >= self.threshold:
                 if self._alerted:
                     # The threshold was already reported - do not repeat it
                     # for every further error in the window.
                     self.suppressed_alerts += 1
+                    if self.report_every > 0 and self.suppressed_alerts % self.report_every == 0:
+                        report_now = True
                 else:
                     self._alerted = True
                     alert_now = True
@@ -79,8 +100,26 @@ class ErrorMonitor:
         if alert_now:
             self.raise_alert(
                 "error_rate",
-                f"{window_count} errors in the last {self.window_s:.0f}s (threshold {self.threshold})",
-                {"errors_in_window": window_count, "latest": detail, **context},
+                f"{window_count} errors in the last {self.window_s:.0f}s (threshold {self.threshold}); "
+                f"{total} '{kind}' error(s) in total over {duration_s:.0f}s",
+                {
+                    "errors_in_window": window_count,
+                    "total_errors": total,
+                    "kind": kind,
+                    "duration_s": round(duration_s, 1),
+                    "latest": detail,
+                    **context,
+                },
+            )
+        elif report_now:
+            logger.warning(
+                "still failing: %d '%s' error(s) in total over %.0fs (%d in the last %.0fs) - latest: %s",
+                total,
+                kind,
+                duration_s,
+                window_count,
+                self.window_s,
+                detail,
             )
         return window_count
 
@@ -128,6 +167,22 @@ class ErrorMonitor:
         cutoff = now - self.window_s
         while self._events and self._events[0][0] < cutoff:
             self._events.popleft()
+
+    def kind_stats(self) -> dict[str, dict[str, Any]]:
+        """Per-kind totals and how long each kind of error has been seen."""
+        now = time.time()
+        with self._lock:
+            stats: dict[str, dict[str, Any]] = {}
+            for kind, total in self.counters.items():
+                if kind.startswith("alert:"):
+                    continue
+                first_seen = self._first_seen.get(kind, now)
+                stats[kind] = {
+                    "total": int(total),
+                    "first_seen": first_seen,
+                    "duration_s": round(now - first_seen, 1),
+                }
+            return stats
 
     def snapshot(self) -> dict[str, Any]:
         """Current counters, window size and recent alerts."""

@@ -151,7 +151,7 @@ file to edit.
 ## Testing and verification
 
 ```bash
-python -m pytest -q            # 174 tests
+python -m pytest -q            # 184 tests
 python scripts/verify.py       # tests + simulations + determinism check
 ```
 

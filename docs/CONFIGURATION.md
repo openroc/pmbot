@@ -76,10 +76,20 @@ retrying.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `poll_interval_s` | float | `2.0` | seconds between polls. Must be > 0 |
-| `max_staleness_s` | float | `15.0` | a book older than this is rejected before trading. Must exceed `poll_interval_s` |
-| `record` | bool | `true` | write every snapshot to the recorder database |
-| `db_path` | str | `data/marketdata.sqlite` | SQLite path for recorded books |
+| `max_staleness_s` | float | `15.0` | *soft* threshold: a book that did not change for this long is reported as a **quiet market** (the CLOB stamps a book with its last change). It is **not** rejected — quiet books may still be traded on, but they may not trigger a stop-loss. Must exceed `poll_interval_s` |
+| `max_book_age_s` | float | `3600.0` | *hard* threshold: a book older than this is treated as broken (the market probably ended) and is not traded on at all. Must exceed `max_staleness_s` |
+| `max_poll_failures` | int | `5` | how many **consecutive failed polls** are tolerated before the market-data feed is declared broken and the run is aborted. This - not the book age - is what identifies a failing feed. Must be >= 1 |
+| `record` | bool | `true` | write every snapshot and every fill to the recorder database |
+| `db_path` | str | `data/marketdata.sqlite` | SQLite path for recorded books and fills |
 | `history_window` | int | `200` | how many past books are kept per token in memory |
+
+> **Why two age thresholds?** The CLOB answers a batch request with the
+> current book, stamped with the moment that book last *changed*. A book that
+> is 15 s old therefore usually means "nobody traded", not "the data is
+> broken". Treating that as broken data made the bot refuse to trade, spam
+> `stale_data` errors and hide the real problem. The feed is now judged by
+> **failed polls**, the book age only by **freshness for marks and stops**
+> (`max_staleness_s`) and by a **hard reject** (`max_book_age_s`).
 
 ---
 
