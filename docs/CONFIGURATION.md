@@ -34,6 +34,17 @@ configuration (loaded from config\config.yaml)` — the repository template
 `config/config.yaml` intentionally ships with an empty `token_ids` list, so
 this usually means the wrong file was loaded rather than a missing setting.
 
+Token ids expire with their market. The exchange then answers a book request
+for them with an empty list, and the bot aborts with
+`no order book for any of the configured token(s) after 5 consecutive polls`.
+Use the helper script to find tokens that still have a book:
+
+```bash
+python scripts/find_live_tokens.py --top 4 --yaml
+```
+
+It prints a paste-ready `token_ids` block for the most active open markets.
+
 ---
 
 ## `network` — HTTP transport

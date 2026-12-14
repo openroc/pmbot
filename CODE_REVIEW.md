@@ -473,11 +473,27 @@ position after: 3.5        <-- 永久无法平掉
 
 实测确认修复后 `pmbot paper --config config\config.local.yaml --iterations 2 --duration 30` 退出码 0、输出 `"mode": "paper"`、`"last_error": ""`，与 `pmbot --config ... paper` 等价。
 
+### 9.3 补充修复：市场结束后的空盘口被静默吞掉，循环像卡死一样空转
+
+本机用真实行情跑 `pmbot paper` 时出现的第三类"接线层"缺陷：用 `py-spy dump --pid <pid> --locals` 抓到的栈是 `SSLSocket.read → HTTPResponse._read_status → PolymarketCLOBClient.get_books → MarketDataCollector.poll_once → TradingApp.run`，进程 CPU 仅 4.3 s、`iterations` 已到 1563 —— **不是死锁，是静默空转**。
+
+根因：`config/config.local.yaml` 里的两个 token 对应的市场已经结束。`GET /book?token_id=…` 返回 `404 {"error":"No orderbook exists for the requested token id"}`，`POST /books` 返回 `200 []`。交易所把"市场没了"表达成**一次成功的空列表**，`poll_once()` 不抛异常、不记错误，于是循环每隔 2 s 轮询一次，永远空转：日志停在启动那一行，磁盘上也没有任何新快照——**看起来完全像卡死**。
+
+| 条目 | 现象 | 处置 | 位置 | 回归测试 |
+| --- | --- | --- | --- | --- |
+| **R7** | 空盘口既不报错也不记录：`poll_once()` 返回空字典属于正常路径，`run()` 直接进入 `step()`，step 因无新数据而什么都不做——日志零输出、快照零写入、进程静默空转 | 新增 `_check_market_data()`：全空时 warning + `monitor.record_error("market_data", …)` 并累计 `empty_polls`；连续 `EMPTY_POLL_LIMIT`（5）次全空即抛 `PMBotError`，文案为 `no order book for any of the configured token(s) after 5 consecutive polls - the market has probably ended; refresh the token ids in the configuration (loaded from …)`。部分缺失时每个 token **只警告一次**（`_warned_missing_books`），不刷屏 | `app.py` | 4 条（修复前 3 条失败） |
+| **R8** | 循环内没有任何进度输出：心跳缺失，长跑与卡死无法区分 | 新增 `_log_heartbeat()`，按**墙钟**每 `HEARTBEAT_INTERVAL_S`（60 s）打印一次 iteration / books / orders / positions / equity / uptime；用墙钟而非迭代次数，避免 `poll_interval_s` 调大时心跳跟着变稀。另：原先 `poll_once()` 抛 `PMBotError` 时**完全静默**（只写 `_last_error`），现补 `logger.warning("market data poll failed: %s", exc)` | `app.py` | 2 条（修复前 2 条失败） |
+| **R9** | 换了 token 之后无从判断新 token 是否真的有盘口，只能反复手写 curl 探针 | 新增 `scripts/find_live_tokens.py`：按 24 h 成交量取候选市场 → 批量 `POST /books` → 只保留**盘口确实存在**且满足 `max_spread` / `min_depth` 的 token → 输出可直接粘贴的 `token_ids` 块。纯逻辑（`extract_tokens` / `scan` / `render_yaml`）与网络解耦，可离线单测 | `scripts/find_live_tokens.py` | 3 条 |
+
+新增 9 条回归测试（`tests/test_regressions.py` 末尾三组），`git stash push -- src/pmbot/app.py` 验证**修复前 5 条失败**，修复后全绿。
+
+配套的本地配置修复（`config/config.local.yaml`，gitignored，不入库）：换成 "Will Avengers: Doomsday be the top grossing movie of 2026?" 的 Yes/No 两条腿（spread ≈ 0.006、深度 ≈ 10 万），实测 `pmbot paper --config config\config.local.yaml --iterations 3 --duration 30` → 9.5 s、orders_submitted 3、positions 2、equity 996.99、`last_error` 为空。
+
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
 
-- 测试套件：**147 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 37/37 通过）；
+- 测试套件：**156 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 46/46 通过）；
 - 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；
 - 确定性检查：同种子连跑两次输出一致（sha256[:16] = `c4c54aa682889009`）；
 - 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。

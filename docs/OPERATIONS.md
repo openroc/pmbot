@@ -80,6 +80,10 @@ Useful lines:
 | `ALERT error_rate: ...` | the error monitor raised an alert |
 | `KILL SWITCH engaged: ...` | trading has been halted automatically |
 | `stop-loss executed for <token>` | a defensive stop flattened a position |
+| `heartbeat: N iteration(s), books X/Y, …` | progress line, printed at least every 60 s |
+| `no order book for token …` | this token's market has ended (logged once per token) |
+| `no order book for any of the … token(s)` | no configured token has a book — the run aborts |
+| `market data poll failed: …` | the market-data request failed (retrying) |
 
 `monitoring.log_level: DEBUG` adds HTTP retry lines, tick-size lookup
 failures and detailed risk decisions.
@@ -175,6 +179,36 @@ stay empty in a healthy run.
 ---
 
 ## 9. Recovery procedures
+
+**The bot looks frozen (no log output after the start-up line)**
+
+A long paper session that prints nothing after
+`starting paper trading: N token(s) …` is not hanging — the loop is polling
+order books that do not exist any more. Markets end, and the exchange answers
+a batch book request for a finished market with `200 []`: a *successful* empty
+result, so nothing used to be logged.
+
+What the bot does now:
+
+* every poll reports what it received, and a heartbeat prints the progress
+  (iterations, books, orders, positions, equity) at least every 60 s;
+* a token without a book is logged once as
+  `no order book for token … - the market may have ended`;
+* if **no** configured token has a book for 5 consecutive polls, the run aborts
+  with `no order book for any of the configured token(s) … refresh the token
+  ids in the configuration (loaded from …)` instead of idling forever.
+
+Recovery:
+
+1. Pick tokens that still have a book:
+   ```bash
+   python scripts/find_live_tokens.py --top 4 --yaml
+   ```
+   It lists the most active open markets, fetches their books and prints only
+   the tokens that exist and are tradable (spread within `max_spread`, enough
+   depth), together with a paste-ready `token_ids` block.
+2. Replace `token_ids` in the configuration file with that block.
+3. Restart the bot. The heartbeat will show progress again.
 
 **The bot behaves oddly / trades look wrong**
 1. Stop it (Ctrl+C).

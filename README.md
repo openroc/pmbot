@@ -134,12 +134,24 @@ or after the subcommand — `pmbot --config config.local.yaml paper` and
 `pmbot paper --config config.local.yaml` are equivalent.  `PMBOT_CONFIG` in the
 environment is used when neither is given.
 
+Helper script (not a `pmbot` subcommand):
+
+```bash
+python scripts/find_live_tokens.py --top 4 --yaml
+```
+
+Markets end and their token ids stop having an order book; the exchange then
+answers with an empty list. The helper prints the tokens that still have a
+tradable book and a paste-ready `token_ids` block for the configuration file.
+The trading loop itself aborts after 5 consecutive empty polls and says which
+file to edit.
+
 ---
 
 ## Testing and verification
 
 ```bash
-python -m pytest -q            # 110 tests
+python -m pytest -q            # 156 tests
 python scripts/verify.py       # tests + simulations + determinism check
 ```
 

@@ -694,3 +694,245 @@ def test_no_tokens_error_falls_back_to_a_generic_source(settings):
     message = str(excinfo.value)
     assert "no tokens to trade" in message
     assert "built in memory" in message
+
+
+# ---------------------------------------------------------------------------
+# R7: a market without an order book must abort the run, not idle forever
+# ---------------------------------------------------------------------------
+class _BooklessClient:
+    """CLOB double whose batch request never returns a book."""
+
+    def __init__(self, books_for: dict[str, object] | None = None):
+        self.books_for = books_for or {}
+        self.polls = 0
+        self.tick_calls = 0
+
+    def get_books(self, token_ids):
+        self.polls += 1
+        return {tid: self.books_for[tid] for tid in token_ids if tid in self.books_for}
+
+    def get_tick_size(self, token_id):
+        self.tick_calls += 1
+        return Decimal("0.01")
+
+    def get_market(self, condition_id):  # pragma: no cover - unused here
+        raise NotImplementedError
+
+
+def _capture(app_logger_name: str = "pmbot.app"):
+    """Collect the log records of one logger (propagation may be disabled)."""
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record):  # noqa: ANN001
+            records.append(record)
+
+    logger = logging.getLogger(app_logger_name)
+    handler = _Collector()
+    previous_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    return records, handler, logger, previous_level
+
+
+def test_run_aborts_when_no_token_has_an_order_book(settings):
+    """An ended market answers with an empty book list - that must be fatal.
+
+    Before the fix the bot kept polling those token ids forever: the log
+    stayed silent and the process looked frozen.
+    """
+    from pmbot.app import EMPTY_POLL_LIMIT
+
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.poll_interval_s = 0.0
+    client = _BooklessClient()
+    app = TradingApp(settings, client=client)
+
+    with pytest.raises(PMBotError) as excinfo:
+        app.run(duration_s=5, max_iterations=100)
+
+    message = str(excinfo.value)
+    assert "no order book" in message
+    assert "refresh the token ids" in message
+    # the run must stop after the limit, not spin through the whole budget
+    assert client.polls == EMPTY_POLL_LIMIT
+
+
+def test_empty_book_error_names_the_configuration_file(tmp_path):
+    """The abort message must point at the file the operator has to edit."""
+    cfg = tmp_path / "config.local.yaml"
+    cfg.write_text(
+        "mode: paper\ntoken_ids:\n  - \"1234567890\"\nmarket_ids: []\n", encoding="utf-8"
+    )
+    settings = Settings.load(cfg)
+    settings.market_data.poll_interval_s = 0.0
+    app = TradingApp(settings, client=_BooklessClient())
+
+    with pytest.raises(PMBotError) as excinfo:
+        app.run(duration_s=5, max_iterations=100)
+
+    assert str(cfg) in str(excinfo.value)
+
+
+def test_partial_missing_book_warns_once_per_token(settings, caplog):
+    """One dead token must be reported, but not on every single poll."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK", "DEAD"]
+    settings.market_data.poll_interval_s = 0.0
+    client = _BooklessClient({"TOK": make_book("TOK")})
+    app = TradingApp(settings, client=client)
+
+    records, handler, logger, previous_level = _capture()
+    try:
+        app.run(duration_s=0.2, max_iterations=10)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    warnings = [r for r in records if "no order book for token DEAD" in r.getMessage()]
+    assert len(warnings) == 1
+    # the token that still has a book keeps the loop alive
+    assert client.polls >= 2
+
+
+def test_run_does_not_abort_while_books_are_available(settings):
+    """The abort must not fire while the market is alive."""
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.poll_interval_s = 0.0
+    app = TradingApp(settings, client=_BooklessClient({"TOK": make_book("TOK")}))
+
+    status = app.run(duration_s=0.2, max_iterations=5)
+
+    assert status.last_error == ""
+
+
+# ---------------------------------------------------------------------------
+# R8: the loop must say what it is doing
+# ---------------------------------------------------------------------------
+def test_heartbeat_is_logged_while_the_loop_runs(settings, monkeypatch):
+    """A long paper session must not look like a frozen process."""
+    import pmbot.app as app_module
+
+    monkeypatch.setattr(app_module, "HEARTBEAT_INTERVAL_S", 0.0)
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.poll_interval_s = 0.0
+    app = TradingApp(settings, client=_BooklessClient({"TOK": make_book("TOK")}))
+
+    records, handler, logger, previous_level = _capture()
+    try:
+        app.run(duration_s=0.2, max_iterations=5)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    heartbeats = [r for r in records if "heartbeat:" in r.getMessage()]
+    assert heartbeats, "the loop did not report a heartbeat"
+    message = heartbeats[0].getMessage()
+    assert "iteration" in message
+    assert "equity" in message
+
+
+def test_heartbeat_is_throttled_by_the_interval(settings, monkeypatch):
+    """The heartbeat must not flood the log on every iteration."""
+    import pmbot.app as app_module
+
+    monkeypatch.setattr(app_module, "HEARTBEAT_INTERVAL_S", 3600.0)
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.market_data.poll_interval_s = 0.0
+    app = TradingApp(settings, client=_BooklessClient({"TOK": make_book("TOK")}))
+
+    records, handler, logger, previous_level = _capture()
+    try:
+        app.run(duration_s=0.2, max_iterations=10)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    heartbeats = [r for r in records if "heartbeat:" in r.getMessage()]
+    assert len(heartbeats) <= 1
+
+
+# ---------------------------------------------------------------------------
+# R9: the helper that finds tokens with a live order book
+# ---------------------------------------------------------------------------
+def _load_find_live_tokens():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "find_live_tokens.py"
+    spec = importlib.util.spec_from_file_location("find_live_tokens", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    # the module has to be registered before it runs: dataclasses with
+    # postponed annotations look their own module up in ``sys.modules``
+    sys.modules["find_live_tokens"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_find_live_tokens_reads_the_gamma_payload():
+    """Gamma returns the token ids as JSON strings, not as a ``tokens`` list."""
+    from pmbot.models import Market
+
+    module = _load_find_live_tokens()
+    market = Market(
+        market_id="m1",
+        question="Will it rain?",
+        raw={
+            "clobTokenIds": '["111", "222"]',
+            "outcomes": '["Yes", "No"]',
+        },
+    )
+
+    pairs = module.extract_tokens(market)
+
+    assert pairs == [("111", "Yes"), ("222", "No")]
+
+
+def test_find_live_tokens_keeps_only_tradable_books():
+    """A token without a book, or with a too-wide spread, is not tradable."""
+    from pmbot.models import Market
+
+    module = _load_find_live_tokens()
+    market = Market(
+        market_id="m1",
+        question="Will it rain?",
+        raw={"clobTokenIds": '["live", "dead", "wide"]', "outcomes": '["Yes", "No", "No"]'},
+    )
+    books = {
+        "live": make_book("live", bid="0.49", ask="0.50", bid_size="500", ask_size="500"),
+        "wide": make_book("wide", bid="0.10", ask="0.90", bid_size="500", ask_size="500"),
+    }
+
+    result = module.scan(markets=[market], books=books, max_spread=0.05, min_depth=50.0)
+
+    assert [c.token_id for c in result.candidates] == ["live"]
+    reasons = {r.token_id: r.reason for r in result.rejected}
+    assert "dead" in reasons
+    assert "spread" in reasons["wide"]
+
+
+def test_find_live_tokens_renders_a_paste_ready_block():
+    """The operator must be able to copy the result into the configuration."""
+    from pmbot.models import Market
+
+    module = _load_find_live_tokens()
+    market = Market(
+        market_id="m1",
+        question="Will it rain?",
+        raw={"clobTokenIds": '["1234567890"]', "outcomes": '["Yes"]'},
+    )
+    books = {"1234567890": make_book("1234567890", bid_size="500", ask_size="500")}
+    result = module.scan(markets=[market], books=books, max_spread=0.05, min_depth=50.0)
+
+    block = module.render_yaml(result.candidates)
+
+    assert block.startswith("token_ids:")
+    assert '"1234567890"' in block

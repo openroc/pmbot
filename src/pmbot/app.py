@@ -35,6 +35,14 @@ from .strategy.strategies import create_strategy
 
 logger = get_logger("app")
 
+#: How often (in seconds) the trading loop reports what it is doing.
+HEARTBEAT_INTERVAL_S = 60.0
+
+#: How many consecutive polls may return no order book at all before the run
+#: is aborted.  A token whose market has ended answers with an empty book
+#: list, and polling such a token forever hides the problem completely.
+EMPTY_POLL_LIMIT = 5
+
 
 @dataclass
 class AppStatus:
@@ -108,6 +116,8 @@ class TradingApp:
         self._started_at = time.time()
         self._stop = threading.Event()
         self._last_error = ""
+        self._last_heartbeat = 0.0
+        self._warned_missing_books: set[str] = set()
 
     # -- construction -------------------------------------------------------
     @staticmethod
@@ -262,6 +272,7 @@ class TradingApp:
         )
         deadline = time.time() + duration_s if duration_s else None
         iterations = 0
+        empty_polls = 0
         try:
             while not self._stop.is_set():
                 if deadline is not None and time.time() >= deadline:
@@ -269,10 +280,11 @@ class TradingApp:
                 if max_iterations is not None and iterations >= max_iterations:
                     break
                 try:
-                    collector.poll_once()
+                    received = collector.poll_once()
                 except PMBotError as exc:
                     self._last_error = str(exc)
                     self.monitor.record_error("market_data", str(exc))
+                    logger.warning("market data poll failed: %s", exc)
                     self._stop.wait(self.settings.market_data.poll_interval_s)
                     iterations += 1
                     continue
@@ -283,6 +295,14 @@ class TradingApp:
                     self._stop.wait(self.settings.market_data.poll_interval_s)
                     iterations += 1
                     continue
+                empty_polls = self._check_market_data(received, token_ids, empty_polls)
+                if empty_polls >= EMPTY_POLL_LIMIT:
+                    raise PMBotError(
+                        "no order book for any of the configured token(s) after "
+                        f"{empty_polls} consecutive polls - the market has probably ended; "
+                        "refresh the token ids in the configuration "
+                        f"({self._config_source()})"
+                    )
                 try:
                     self.step()
                 except Exception as exc:  # noqa: BLE001 - keep trading after a failure
@@ -293,12 +313,71 @@ class TradingApp:
                     iterations += 1
                     continue
                 iterations += 1
+                self._log_heartbeat(iterations, len(received), len(token_ids))
                 self._stop.wait(self.settings.market_data.poll_interval_s)
         except KeyboardInterrupt:
             logger.warning("interrupted - shutting down")
         finally:
             self.shutdown()
         return self.status()
+
+    # -- loop diagnostics ---------------------------------------------------
+    def _check_market_data(
+        self,
+        received: dict[str, OrderBook],
+        token_ids: list[str],
+        empty_polls: int,
+    ) -> int:
+        """Report missing order books instead of idling silently.
+
+        The CLOB answers a batch request with an empty list when the tokens
+        belong to markets that are over.  That is not an error, so nothing used
+        to be logged and the bot happily polled empty books for hours.
+        """
+        missing = [tid for tid in token_ids if tid not in received]
+        if not received:
+            empty_polls += 1
+            if empty_polls == 1:
+                logger.warning(
+                    "no order book for any of the %d configured token(s) - the exchange "
+                    "returned an empty book list; the market may have ended",
+                    len(token_ids),
+                )
+            self.monitor.record_error("market_data", "no order book for any configured token")
+            return empty_polls
+
+        for token_id in missing:
+            if token_id not in self._warned_missing_books:
+                self._warned_missing_books.add(token_id)
+                logger.warning(
+                    "no order book for token %s... - the market may have ended",
+                    token_id[:16],
+                )
+                self.monitor.record_error("market_data", f"no order book for token {token_id[:16]}")
+        return 0
+
+    def _log_heartbeat(self, iterations: int, books: int, tokens: int) -> None:
+        """Print what the loop is doing at least every :data:`HEARTBEAT_INTERVAL_S`.
+
+        Without it a long paper session looks exactly like a frozen process.
+        """
+        now = time.time()
+        if now - self._last_heartbeat < HEARTBEAT_INTERVAL_S:
+            return
+        self._last_heartbeat = now
+        status = self.status()
+        logger.info(
+            "heartbeat: %d iteration(s), books %d/%d, orders submitted %d, blocked %d, "
+            "positions %d, equity %.2f, uptime %.0fs",
+            iterations,
+            books,
+            tokens,
+            status.orders_submitted,
+            status.orders_blocked,
+            status.positions,
+            status.equity,
+            status.uptime_s,
+        )
 
     def shutdown(self) -> None:
         """Cancel open orders and release resources."""
