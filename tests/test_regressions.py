@@ -17,7 +17,7 @@ from pmbot.app import TradingApp, doctor
 from pmbot.cli import build_parser, main
 from pmbot.clients.clob import PolymarketCLOBClient
 from pmbot.config import RiskConfig, Settings
-from pmbot.errors import ConfigError, RiskViolation
+from pmbot.errors import ConfigError, PMBotError, RiskViolation
 from pmbot.execution.broker import Broker, OrderAck, OrderState
 from pmbot.execution.engine import ExecutionEngine
 from pmbot.execution.live import LiveBroker
@@ -657,3 +657,40 @@ def test_every_subcommand_accepts_the_global_options(argv):
 
     assert args.config == "x.yaml"
     assert args.bankroll == 10
+
+
+# ---------------------------------------------------------------------------
+# CLI: the "no tokens" error must name the configuration file it came from
+# ---------------------------------------------------------------------------
+def test_no_tokens_error_names_the_configuration_file(tmp_path):
+    """The operator must be told *which* file was loaded.
+
+    The repository template ships with an empty ``token_ids`` list, so the
+    symptom looks like "a setting is missing" instead of "the wrong file was
+    loaded" — the operator then edits the file they are not using.
+    """
+    cfg = tmp_path / "config.local.yaml"
+    cfg.write_text("mode: paper\ntoken_ids: []\nmarket_ids: []\n", encoding="utf-8")
+    settings = Settings.load(cfg)
+    app = TradingApp(settings, client=FakeClient([]))
+
+    with pytest.raises(PMBotError) as excinfo:
+        app.run(duration_s=1)
+
+    message = str(excinfo.value)
+    assert "no tokens to trade" in message
+    assert str(cfg) in message
+
+
+def test_no_tokens_error_falls_back_to_a_generic_source(settings):
+    """Settings built in memory have no file to point at."""
+    settings.token_ids = []
+    settings.market_ids = []
+    app = TradingApp(settings, client=FakeClient([]))
+
+    with pytest.raises(PMBotError) as excinfo:
+        app.run(duration_s=1)
+
+    message = str(excinfo.value)
+    assert "no tokens to trade" in message
+    assert "built in memory" in message

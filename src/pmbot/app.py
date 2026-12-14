@@ -235,11 +235,25 @@ class TradingApp:
             if book is not None and book.mid is not None:
                 position.last_mark = book.mid
 
+    def _config_source(self) -> str:
+        """Describe where the settings came from, for error messages.
+
+        The operator has to know *which* configuration file was loaded: the
+        repository template ships with an empty ``token_ids`` list, so the
+        symptom reads as "a setting is missing" instead of "the wrong file
+        was loaded".
+        """
+        path = (self.settings.config_path or "").strip()
+        return f"loaded from {path}" if path else "settings were built in memory"
+
     def run(self, duration_s: float | None = None, max_iterations: int | None = None) -> AppStatus:
         """Run the trading loop until the duration/iteration budget is used up."""
         token_ids = self.resolve_tokens()
         if not token_ids:
-            raise PMBotError("no tokens to trade: set token_ids or market_ids in the configuration")
+            raise PMBotError(
+                "no tokens to trade: set token_ids or market_ids in the configuration"
+                f" ({self._config_source()})"
+            )
         collector = self.setup_collector(token_ids)
         context_filter.set_context(mode=self.settings.mode, tokens=len(token_ids))
         logger.info(

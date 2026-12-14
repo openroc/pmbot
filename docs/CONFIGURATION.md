@@ -28,7 +28,11 @@ settings = Settings.load("config/config.yaml")   # load + validate
 | `token_ids` | list[str] | `[]` | token ids to trade directly. Takes precedence over `market_ids` |
 
 At least one of the two must be non-empty, otherwise `TradingApp.run()` raises
-"no tokens to trade".
+"no tokens to trade". The error names the configuration file the settings were
+loaded from, e.g. `no tokens to trade: set token_ids or market_ids in the
+configuration (loaded from config\config.yaml)` — the repository template
+`config/config.yaml` intentionally ships with an empty `token_ids` list, so
+this usually means the wrong file was loaded rather than a missing setting.
 
 ---
 

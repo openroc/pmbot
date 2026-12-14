@@ -467,8 +467,9 @@ position after: 3.5        <-- 永久无法平掉
 | 条目 | 现象 | 处置 | 位置 | 回归测试 |
 | --- | --- | --- | --- | --- |
 | **R5** | `--config` / `--mode` / `--bankroll` 只定义在顶层解析器上，写在子命令之后（`pmbot paper --config config.local.yaml`）会被 argparse 判为 `unrecognized arguments` 并以退出码 2 直接失败——而 `pmbot --config ... paper` 是可以用的。操作者第一次跑必然踩到，报错里没有任何提示 | 把这三个选项抽成 `_global_options()` 解析器，同时挂到顶层和**每一个**子命令上（`parents=[...]`）；默认值改为 `argparse.SUPPRESS`，使子解析器不会用默认值覆盖写在子命令前的取值，未给出时该属性干脆不存在（`_settings` / `_bankroll` 改用 `getattr`）| `cli.py` | 10 条（修复前 8 条失败） |
+| **R6** | `no tokens to trade: set token_ids or market_ids in the configuration` 不显示加载的是哪个文件。仓库模板 `config/config.yaml` 故意留空 `token_ids`，于是症状被读成"少配了一个设置"而不是"加载了错文件"，操作者会去改自己根本没在用的那个文件（实测：第一次 `pmbot paper` 就撞上这个） | 报错追加配置来源：`_config_source()` 返回 `loaded from <路径>`（`Settings.config_path`），无文件时返回 `settings were built in memory` | `app.py` | 2 条（修复前 2 条失败） |
 
-新增 10 条回归测试（`tests/test_regressions.py` 末尾"CLI: global options must work on either side of the subcommand"分组），`git stash push -- src` 验证**修复前 8 条失败、1 条（子命令前写法）通过**，修复后全绿。
+新增 12 条回归测试（`tests/test_regressions.py` 末尾两组：CLI 全局选项位置 + 配置来源报错），`git stash push -- src` 验证**修复前 8 条 + 2 条失败**，修复后全绿。
 
 实测确认修复后 `pmbot paper --config config\config.local.yaml --iterations 2 --duration 30` 退出码 0、输出 `"mode": "paper"`、`"last_error": ""`，与 `pmbot --config ... paper` 等价。
 
@@ -476,7 +477,7 @@ position after: 3.5        <-- 永久无法平掉
 
 `scripts/verify.py`（退出码 0）：
 
-- 测试套件：**145 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 35/35 通过）；
+- 测试套件：**147 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 37/37 通过）；
 - 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；
 - 确定性检查：同种子连跑两次输出一致（sha256[:16] = `c4c54aa682889009`）；
 - 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。
