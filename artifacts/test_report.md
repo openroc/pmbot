@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-14T03:36:08+00:00`
+- Generated: `2026-12-14T05:47:21+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,12 +10,12 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 156 |
-| passed | 156 |
+| tests collected | 174 |
+| passed | 174 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 8.238 s |
+| duration | 7.001 s |
 
 ### Test files
 
@@ -32,10 +32,10 @@
 | `tests/test_marketdata.py` | 6/6 passed | |
 | `tests/test_monitoring.py` | 4/4 passed | |
 | `tests/test_paper_broker.py` | 8/8 passed | |
-| `tests/test_regressions.py` | 46/46 passed | |
+| `tests/test_regressions.py` | 63/63 passed | |
 | `tests/test_risk.py` | 13/13 passed | |
 | `tests/test_simulation.py` | 11/11 passed | |
-| `tests/test_strategy.py` | 10/10 passed | |
+| `tests/test_strategy.py` | 11/11 passed | |
 
 No failing tests.
 
@@ -43,8 +43,8 @@ No failing tests.
 
 | scenario | seed | steps | reject rate | fill ratio | trades | return | max DD | Sharpe | risk blocks | exit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| calm | 42 | 400 | 0.0 | 1.0 | 20 | 4.09% | 7.92% | 0.320 | 112 | 0 |
-| volatile | 13 | 400 | 0.0 | 1.0 | 6 | -6.51% | 32.61% | 0.137 | 21 | 0 |
+| calm | 42 | 400 | 0.0 | 1.0 | 27 | 1.75% | 1.30% | 0.877 | 80 | 0 |
+| volatile | 13 | 400 | 0.0 | 1.0 | 9 | -1.56% | 3.72% | -0.252 | 2 | 0 |
 | illiquid | 7 | 400 | 0.0 | 1.0 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 | stressed | 99 | 400 | 0.25 | 0.6 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 
@@ -52,7 +52,7 @@ No failing tests.
 
 ## Determinism check
 
-- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `c4c54aa682889009`).
+- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `433ef327e03ee8b1`).
 
 ## Environment constraints
 

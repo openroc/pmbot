@@ -234,48 +234,79 @@ class RiskManager:
         weight: float = 1.0,
         depth: Decimal | None = None,
     ) -> Decimal:
-        """Compute the number of shares for a trade.
+        """Compute the number of shares for a trade."""
+        size, _ = self.size_order_explained(
+            side=side, price=price, token_id=token_id, weight=weight, depth=depth
+        )
+        return size
+
+    def size_order_explained(
+        self,
+        *,
+        side: Side,
+        price: Decimal,
+        token_id: str,
+        weight: float = 1.0,
+        depth: Decimal | None = None,
+    ) -> tuple[Decimal, str]:
+        """Compute the number of shares *and* the limit that produced it.
 
         The base size comes from a fixed-fractional risk model: the capital
-        risked per trade is ``equity * risk_per_trade`` and the stop distance
-        is ``max_price_deviation`` of the entry price.  The result is then
-        capped by
+        risked per trade is ``equity * risk_per_trade`` and the *planned* stop
+        distance is ``max_price_deviation`` of the entry price.  The result is
+        then capped by
 
         * the per-market exposure limit,
-        * the visible liquidity (``depth``) times ``max_book_participation`` -
+        * the reachable liquidity (``depth``) times ``max_book_participation`` -
           an order that swallows the book pays far more than the touch price,
         * the per-order size limit,
         * the available cash (buys only).
+
+        The second element of the tuple names the constraint that bound the
+        final size (``risk_model``, ``headroom``, ``depth``,
+        ``max_order_size`` or ``cash``).  The execution engine reports it so
+        that a rejection names the limit that actually bit instead of a
+        generic "size below minimum".
         """
         equity = self.portfolio.equity
         if equity <= 0 or price <= 0:
-            return ZERO
+            return ZERO, "risk_model"
 
         risk_amount = equity * Decimal(str(self.config.risk_per_trade)) * Decimal(str(max(0.0, weight)))
         stop_distance = max(Decimal(str(self.config.max_price_deviation)) * price, Decimal("0.01"))
         shares = risk_amount / stop_distance
+        binding = "risk_model"
 
         # Cap by per-market exposure limit.
-        shares = min(shares, self.market_headroom(side=side, price=price, token_id=token_id))
+        headroom = self.market_headroom(side=side, price=price, token_id=token_id)
+        if shares > headroom:
+            shares = headroom
+            binding = "headroom"
 
-        # Cap by the visible liquidity: never take more than
-        # ``max_book_participation`` of the resting size we can see.
-        if depth is not None and depth > 0:
-            shares = min(
-                shares,
-                depth * Decimal(str(self.config.max_book_participation)),
-            )
+        # Cap by the reachable liquidity: never take more than
+        # ``max_book_participation`` of the size we can actually fill.
+        if depth is not None:
+            reachable = depth * Decimal(str(self.config.max_book_participation))
+            if shares > reachable:
+                shares = reachable
+                binding = "depth"
 
         # Cap by order size limits.
-        shares = min(shares, Decimal(str(self.config.max_order_size)))
+        max_order_size = Decimal(str(self.config.max_order_size))
+        if shares > max_order_size:
+            shares = max_order_size
+            binding = "max_order_size"
         shares = max(ZERO, shares)
 
         if side is Side.BUY:
             reserve = self.portfolio.cash * Decimal(str(self.config.min_cash_reserve))
             spendable = max(ZERO, self.portfolio.cash - reserve)
-            shares = min(shares, spendable / price)
+            spendable_shares = spendable / price
+            if shares > spendable_shares:
+                shares = spendable_shares
+                binding = "cash"
 
-        return _quantize_size(shares)
+        return _quantize_size(shares), binding
 
     # -- limit checks -------------------------------------------------------
     def check_limits(self) -> None:
@@ -395,36 +426,54 @@ class RiskManager:
 
     # -- defensive stops ----------------------------------------------------
     def stop_loss_signals(self, prices: dict[str, Decimal]) -> list[Signal]:
-        """Close positions whose unrealised loss exceeds the stop threshold.
+        """Close positions whose price moved against them by the stop distance.
 
-        The fixed-fractional sizing assumes the position is closed at the
-        planned stop distance.  Nothing on a CLOB enforces that, so the risk
-        manager checks every open position on every update and asks the
-        execution engine to flatten it when the loss grows beyond
-        ``risk.stop_loss_pct`` of the portfolio equity.
+        The stop distance is ``risk.stop_loss_pct`` of the **entry price**,
+        not of the portfolio equity.  An equity-based stop does not scale with
+        the position it protects: 2% of a 1 000 USD equity is 20 USD, which a
+        230 USD position only reaches after an 8.6% price move, so the stop
+        never fired while the position bled.  Relative to the entry price the
+        stop means the same thing for a 5 USD position and for a 5 000 USD one.
+
+        The mark is the mid price, exactly like the sizing model assumes.  The
+        exit itself is sent at the touch price (see the execution engine), so
+        the realised loss is about half a spread worse than the marked one.
         """
-        equity = float(self.portfolio.equity)
-        if equity <= 0:
-            return []
-        threshold = equity * float(self.config.stop_loss_pct)
         signals: list[Signal] = []
         for token_id, position in self.portfolio.positions.items():
             if position.size == 0:
                 continue
+            entry = position.avg_price
+            if entry <= 0:
+                continue
             mark = prices.get(token_id) or position.last_mark
             if mark is None or mark <= 0:
                 continue
-            pnl = (mark - position.avg_price) * position.size
-            if pnl < 0 and abs(pnl) >= threshold:
+            distance = entry * Decimal(str(self.config.stop_loss_pct))
+            if distance <= 0:
+                continue
+            # ``move`` is positive when the price moved in favour of the
+            # position: a long gains when the mark rises, a short when it falls.
+            move = (mark - entry) if position.size > 0 else (entry - mark)
+            if move <= -distance:
+                pnl = (mark - entry) * position.size
                 signals.append(
                     Signal(
                         action=Action.CLOSE,
                         token_id=token_id,
                         price=mark,
                         market_id=position.market_id,
-                        reason=f"stop loss: unrealised P&L {pnl:.2f} exceeds {threshold:.2f}",
+                        reason=(
+                            f"stop loss: the price moved {abs(move):.4f} against the "
+                            f"entry {entry:.4f} (stop distance {distance:.4f} = "
+                            f"{self.config.stop_loss_pct:.2%} of the entry price)"
+                        ),
                         strategy="risk_stop",
-                        metadata={"unrealised_pnl": float(pnl), "threshold": threshold},
+                        metadata={
+                            "unrealised_pnl": float(pnl),
+                            "stop_distance": float(distance),
+                            "entry_price": float(entry),
+                        },
                     )
                 )
         return signals

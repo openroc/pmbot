@@ -21,12 +21,12 @@ from pmbot.errors import ConfigError, PMBotError, RiskViolation
 from pmbot.execution.broker import Broker, OrderAck, OrderState
 from pmbot.execution.engine import ExecutionEngine
 from pmbot.execution.live import LiveBroker
-from pmbot.models import Fill, Order, OrderStatus, Portfolio, Side
+from pmbot.models import BookLevel, Fill, Order, OrderBook, OrderStatus, Portfolio, Side
 from pmbot.monitoring import ErrorMonitor
 from pmbot.risk.guards import GuardConfig, GuardSet
 from pmbot.risk.manager import RiskManager
-from pmbot.simulation.backtest import BacktestEngine
-from pmbot.strategy.base import Action, Signal
+from pmbot.simulation.backtest import BacktestEngine, _TradeTracker
+from pmbot.strategy.base import Action, Signal, StrategyContext
 from pmbot.strategy.strategies import OrderBookImbalanceStrategy
 
 from .conftest import make_book
@@ -470,7 +470,15 @@ def _skewed_books(count: int = 3, token_id: str = "TOK") -> list:
 
 
 def _imbalance_strategy() -> OrderBookImbalanceStrategy:
-    return OrderBookImbalanceStrategy(threshold=0.35, min_depth=50.0, max_spread=0.05)
+    """The imbalance strategy with the edge gate switched off.
+
+    The tests below are about the *reporting* of a run, not about the entry
+    rules of the strategy, so they must not depend on how much history the
+    strategy has collected (``edge_multiple=0`` disables the gate).
+    """
+    return OrderBookImbalanceStrategy(
+        threshold=0.35, min_depth=50.0, max_spread=0.05, edge_multiple=0.0
+    )
 
 
 def test_backtest_start_equity_is_the_configured_capital(settings):
@@ -936,3 +944,318 @@ def test_find_live_tokens_renders_a_paste_ready_block():
 
     assert block.startswith("token_ids:")
     assert '"1234567890"' in block
+
+
+# ---------------------------------------------------------------------------
+# P1-P5: the root causes of the paper-trading losses
+# ---------------------------------------------------------------------------
+def _skewed_book(
+    token_id: str = "TOK",
+    *,
+    bid: str = "0.49",
+    ask: str = "0.51",
+    bid_size: str = "100",
+    ask_size: str = "500",
+    levels: int = 5,
+) -> OrderBook:
+    """Book with a clearly deeper ask side (negative imbalance).
+
+    In *reversion* mode (the default) that produces a BUY signal.
+    """
+    book = OrderBook(token_id=token_id)
+    bid_price = Decimal(bid)
+    ask_price = Decimal(ask)
+    for _ in range(levels):
+        book.bids.append(BookLevel(price=bid_price, size=Decimal(bid_size)))
+        book.asks.append(BookLevel(price=ask_price, size=Decimal(ask_size)))
+        bid_price -= Decimal("0.01")
+        ask_price += Decimal("0.01")
+    return book
+
+
+def _context(book: OrderBook, portfolio: Portfolio | None = None, history=None) -> StrategyContext:
+    return StrategyContext(
+        book=book,
+        portfolio=portfolio if portfolio is not None else Portfolio(cash=Decimal("1000")),
+        history=list(history or []),
+        now_ms=book.timestamp,
+    )
+
+
+# -- P1: the strategy must know what it already holds ------------------------
+def test_p1_a_signal_in_the_direction_of_the_position_is_not_traded():
+    """Before the fix the strategy opened a second position on the same signal."""
+    strategy = OrderBookImbalanceStrategy()
+    book = _skewed_book()  # reversion -> BUY
+    portfolio = Portfolio(cash=Decimal("900"))
+    position = portfolio.position("TOK")
+    position.size = Decimal("100")
+    position.avg_price = Decimal("0.50")
+
+    signal = strategy.on_book(_context(book, portfolio))
+
+    assert signal.action is Action.HOLD
+
+
+def test_p1_an_opposing_signal_closes_the_position_instead_of_flipping_it():
+    """Before the fix the opposite signal opened a second, opposite position."""
+    strategy = OrderBookImbalanceStrategy()
+    book = _skewed_book(bid_size="500", ask_size="100")  # reversion -> SELL
+    portfolio = Portfolio(cash=Decimal("900"))
+    position = portfolio.position("TOK")
+    position.size = Decimal("100")
+    position.avg_price = Decimal("0.50")
+
+    signal = strategy.on_book(_context(book, portfolio))
+
+    assert signal.action is Action.CLOSE
+    assert "thesis invalidated" in signal.reason
+
+
+def test_p1_an_open_position_is_taken_profit_after_enough_spreads():
+    """A position that reverted far enough has to be closed with a profit."""
+    strategy = OrderBookImbalanceStrategy(take_profit_spreads=3.0)
+    book = make_book("TOK", bid="0.60", ask="0.62", bid_size="200", ask_size="200")
+    portfolio = Portfolio(cash=Decimal("900"))
+    position = portfolio.position("TOK")
+    position.size = Decimal("100")
+    position.avg_price = Decimal("0.50")
+
+    signal = strategy.on_book(_context(book, portfolio))
+
+    assert signal.action is Action.CLOSE
+    assert "take profit" in signal.reason
+
+
+def test_p1_an_entry_is_blocked_when_the_market_cannot_pay_the_spread():
+    """A market that does not move loses the spread on every round trip."""
+    strategy = OrderBookImbalanceStrategy(edge_multiple=1.0, edge_history=20)
+    book = _skewed_book()
+    flat = [make_book("TOK", bid="0.49", ask="0.51") for _ in range(20)]
+
+    signal = strategy.on_book(_context(book, history=flat))
+
+    assert signal.action is Action.HOLD
+    assert "no edge" in signal.reason
+
+
+def test_p1_an_entry_is_allowed_when_the_market_moves():
+    """The edge gate must not turn the bot into one that never trades."""
+    strategy = OrderBookImbalanceStrategy(edge_multiple=1.0, edge_history=20)
+    book = _skewed_book()
+    # The market moved over three spreads - far enough to reach the
+    # take-profit target, so the entry is allowed.
+    moving = [
+        make_book(
+            "TOK",
+            bid=str(Decimal("0.30") + Decimal("0.01") * i),
+            ask=str(Decimal("0.32") + Decimal("0.01") * i),
+        )
+        for i in range(20)
+    ]
+
+    signal = strategy.on_book(_context(book, history=moving))
+
+    assert signal.action is Action.BUY
+
+
+# -- P6: the market has to be able to reach the profit target ----------------
+def test_p6_an_entry_is_blocked_when_the_profit_target_is_out_of_reach():
+    """A market that moves one spread cannot reach a three-spread target.
+
+    Such a position can only be closed by the stop, so every round trip
+    loses money by construction - the bot must not take it.
+    """
+    strategy = OrderBookImbalanceStrategy(take_profit_spreads=3.0, edge_multiple=1.0, edge_history=20)
+    book = _skewed_book()  # spread 0.02
+    # The market moved two spreads - more than the spread it has to cross,
+    # but less than the take-profit target.
+    moving = [
+        make_book(
+            "TOK",
+            bid=str(Decimal("0.45") + Decimal("0.002") * i),
+            ask=str(Decimal("0.47") + Decimal("0.002") * i),
+        )
+        for i in range(20)
+    ]
+
+    signal = strategy.on_book(_context(book, history=moving))
+
+    assert signal.action is Action.HOLD
+    assert "no edge" in signal.reason
+    assert "take-profit" in signal.reason
+
+
+def test_p6_the_gate_is_never_weaker_than_the_profit_target():
+    """A generous ``edge_multiple`` must not weaken the profit-target rule."""
+    loose = OrderBookImbalanceStrategy(take_profit_spreads=3.0, edge_multiple=1.0, edge_history=20)
+    strict = OrderBookImbalanceStrategy(take_profit_spreads=3.0, edge_multiple=5.0, edge_history=20)
+    book = _skewed_book()
+    moving = [
+        make_book(
+            "TOK",
+            bid=str(Decimal("0.45") + Decimal("0.002") * i),
+            ask=str(Decimal("0.47") + Decimal("0.002") * i),
+        )
+        for i in range(20)
+    ]
+
+    assert loose.on_book(_context(book, history=moving)).action is Action.HOLD
+    # Five spreads are even further out of reach than three.
+    assert strict.on_book(_context(book, history=moving)).action is Action.HOLD
+
+
+# -- P7: a partially closed position is one trade ----------------------------
+def test_p7_partial_exits_are_booked_as_one_round_trip():
+    """Before the fix every closing fill was booked as its own trade."""
+    tracker = _TradeTracker()
+    tracker.on_fill("TOK", Side.BUY, 0.50, 500.0, 1)
+    tracker.on_fill("TOK", Side.SELL, 0.49, 140.0, 2)
+    tracker.on_fill("TOK", Side.SELL, 0.48, 360.0, 3)
+
+    assert len(tracker.trades) == 1
+    trade = tracker.trades[0]
+    assert trade.side == "BUY"
+    assert trade.entry_price == pytest.approx(0.50)
+    assert trade.size == pytest.approx(500.0)
+    # Volume weighted exit price of the two closing fills.
+    assert trade.exit_price == pytest.approx((0.49 * 140.0 + 0.48 * 360.0) / 500.0)
+    assert trade.pnl == pytest.approx(0.49 * 140.0 + 0.48 * 360.0 - 0.50 * 500.0)
+
+
+# -- P2: the stop has to scale with the position it protects -----------------
+def test_p2_the_stop_is_relative_to_the_entry_price():
+    """Before the fix 2% of the equity never triggered on a small position."""
+    manager = RiskManager(RiskConfig(), Portfolio(cash=Decimal("1000")))
+    position = manager.portfolio.position("TOK")
+    position.size = Decimal("500")
+    position.avg_price = Decimal("0.50")
+    position.last_mark = Decimal("0.50")
+
+    # 2% against the entry price: the old rule needed 20 USD of loss, which
+    # this position only reaches after an 8.6% move.
+    signals = manager.stop_loss_signals({"TOK": Decimal("0.48")})
+
+    assert len(signals) == 1
+    assert signals[0].action is Action.CLOSE
+    assert signals[0].strategy == "risk_stop"
+
+
+def test_p2_a_small_relative_move_does_not_stop_a_large_position_out():
+    """The old equity-based rule stopped large positions out far too early."""
+    manager = RiskManager(RiskConfig(), Portfolio(cash=Decimal("0")))
+    position = manager.portfolio.position("TOK")
+    position.size = Decimal("2000")
+    position.avg_price = Decimal("0.50")
+    position.last_mark = Decimal("0.49")
+
+    # 1% against the entry price - far below the 3% stop distance.
+    assert manager.stop_loss_signals({"TOK": Decimal("0.49")}) == []
+
+
+def test_p2_the_stop_distance_scales_with_the_entry_price():
+    """A stop on a cheap token must not be a fraction of a cent."""
+    manager = RiskManager(RiskConfig(), Portfolio(cash=Decimal("1000")))
+    position = manager.portfolio.position("TOK")
+    position.size = Decimal("1000")
+    position.avg_price = Decimal("0.10")
+    position.last_mark = Decimal("0.10")
+
+    signals = manager.stop_loss_signals({"TOK": Decimal("0.09")})
+
+    assert len(signals) == 1
+    assert signals[0].metadata["stop_distance"] == pytest.approx(0.003, abs=1e-9)
+
+
+def test_p2_a_short_is_stopped_when_the_price_rises():
+    """The stop has to work in both directions."""
+    manager = RiskManager(RiskConfig(), Portfolio(cash=Decimal("1000")))
+    position = manager.portfolio.position("TOK")
+    position.size = Decimal("-500")
+    position.avg_price = Decimal("0.50")
+    position.last_mark = Decimal("0.50")
+
+    signals = manager.stop_loss_signals({"TOK": Decimal("0.52")})
+
+    assert len(signals) == 1
+    assert signals[0].action is Action.CLOSE
+
+
+# -- P3: the order may not be bigger than the liquidity it can reach --------
+def test_p3_a_buy_is_capped_by_the_depth_reachable_at_its_limit(settings):
+    """Before the fix the size was taken from the top of the book."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    book = make_book("TOK", bid="0.49", ask="0.51", bid_size="100", ask_size="100")
+
+    result = engine.execute(
+        Signal(action=Action.BUY, token_id="TOK", price=Decimal("0.51")), book=book
+    )
+
+    assert result.ok
+    # Only the touch level can fill a limit order at 0.51: 100 * 25%.
+    assert broker.orders[-1].size == Decimal("25.00")
+
+
+def test_p3_a_sell_is_capped_by_the_depth_reachable_at_its_limit(settings):
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    book = make_book("TOK", bid="0.49", ask="0.51", bid_size="100", ask_size="100")
+
+    result = engine.execute(
+        Signal(action=Action.SELL, token_id="TOK", price=Decimal("0.49")), book=book
+    )
+
+    assert result.ok
+    assert broker.orders[-1].size == Decimal("25.00")
+
+
+# -- P4: a rejection has to name the limit that actually bit -----------------
+def test_p4_an_exhausted_position_limit_is_reported_as_such(settings):
+    """Before the fix the operator saw "size 0.53 below 5.0"."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("648")
+    position.avg_price = Decimal("0.50")
+    position.last_mark = Decimal("0.50")
+    book = make_book("TOK", bid="0.49", ask="0.51", bid_size="1000", ask_size="1000")
+
+    result = engine.execute(
+        Signal(action=Action.BUY, token_id="TOK", price=Decimal("0.51")), book=book
+    )
+
+    assert not result.ok
+    assert result.rule == "insufficient_headroom"
+    assert "headroom" in result.reason
+
+
+def test_p4_a_thin_book_is_reported_as_such(settings):
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    book = make_book("TOK", bid="0.49", ask="0.51", bid_size="4", ask_size="4")
+
+    result = engine.execute(
+        Signal(action=Action.BUY, token_id="TOK", price=Decimal("0.51")), book=book
+    )
+
+    assert not result.ok
+    assert result.rule == "insufficient_depth"
+
+
+# -- P5: a position must always be closable ---------------------------------
+def test_p5_a_close_above_the_max_order_size_is_still_allowed(settings):
+    """Before the fix a position larger than max_order_size could not be closed."""
+    broker = CaptureBroker()
+    engine = build_engine(broker, settings)
+    position = engine.risk.portfolio.position("TOK")
+    position.size = Decimal("800")
+    position.avg_price = Decimal("0.50")
+    book = make_book("TOK", bid="0.49", ask="0.51", bid_size="5000", ask_size="5000")
+
+    result = engine.execute(
+        Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.49")), book=book
+    )
+
+    assert result.ok
+    assert broker.orders[-1].size == Decimal("800")

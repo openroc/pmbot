@@ -107,14 +107,27 @@ The tick size is per token: it is fetched from the exchange at start-up
 The fixed-fractional sizing model assumes the position is closed at the planned
 stop distance. **Nothing on a CLOB enforces that.** The risk manager therefore
 checks every open position on every update and asks the execution engine to
-flatten it when the unrealised loss reaches `risk.stop_loss_pct` of the
-portfolio equity:
+flatten it when the price moved against the position by `risk.stop_loss_pct`
+**of its entry price**:
 
 ```
-threshold = equity * risk.stop_loss_pct
-pnl = (mark - avg_price) * position.size
-if pnl < 0 and |pnl| >= threshold  →  Action.CLOSE signal
+stop_distance = entry_price * risk.stop_loss_pct
+move = (mark - entry_price) for a long, (entry_price - mark) for a short
+if move <= -stop_distance  →  Action.CLOSE signal
 ```
+
+The stop is deliberately relative to the entry price and not to the portfolio
+equity. An equity-based stop does not scale with the position it protects: 2% of
+a 1 000 USD equity is 20 USD, which a 230 USD position only reaches after an
+8.6% price move — the stop never fires while the position bleeds. Relative to
+the entry price the stop means the same thing for a 5 USD position and for a
+5 000 USD one.
+
+> **Note the two different distances.** The *sizing* model still uses
+> `risk.max_price_deviation` as its planned stop distance (that is how the
+> number of shares is computed), while the *defensive stop* uses
+> `risk.stop_loss_pct`. Keep `stop_loss_pct` at or below `max_price_deviation`
+> so the protective stop is not wider than the risk the position was sized for.
 
 This is wired into both the backtest loop and the live/paper application loop.
 The stop is emitted as a normal signal, so it passes through the same guards and
@@ -190,7 +203,7 @@ app.guards.release_kill_switch()
 | `risk.max_total_exposure` | 0.30 – 0.60 |
 | `risk.max_daily_loss` | 0.03 – 0.05 for a first live run |
 | `risk.max_drawdown` | 0.10 – 0.15 |
-| `risk.stop_loss_pct` | 0.01 – 0.02 |
+| `risk.stop_loss_pct` | 0.02 – 0.03 (fraction of the **entry price**, not of the equity) |
 | `risk.max_book_participation` | 0.10 – 0.25 |
 
 The defaults in `config/config.yaml` are deliberately conservative but were

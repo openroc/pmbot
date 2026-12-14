@@ -75,7 +75,7 @@ src/pmbot/
 │   └── recorder.py     # SQLite recorder for later backtesting
 ├── strategy/
 │   ├── base.py         # Strategy protocol, Signal, Action
-│   └── strategies.py   # order-book imbalance (reversion/momentum), factory
+│   └── strategies.py   # order-book imbalance (reversion/momentum), position-aware, factory
 ├── risk/
 │   ├── manager.py      # sizing, exposure, loss/drawdown limits, stop-loss
 │   └── guards.py       # pre-trade order hygiene (kill switch, duplicates, ...)
@@ -151,7 +151,7 @@ file to edit.
 ## Testing and verification
 
 ```bash
-python -m pytest -q            # 156 tests
+python -m pytest -q            # 174 tests
 python scripts/verify.py       # tests + simulations + determinism check
 ```
 

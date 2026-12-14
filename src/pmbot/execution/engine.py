@@ -188,6 +188,7 @@ class ExecutionEngine:
         self, signal: Signal, *, book: OrderBook | None, reference_price: Decimal | None
     ) -> Order:
         reduce_only = signal.action is Action.CLOSE
+        binding = "reduce_only"
         if reduce_only:
             position = self.risk.portfolio.positions.get(signal.token_id)
             size = abs(position.size) if position else Decimal(0)
@@ -204,12 +205,12 @@ class ExecutionEngine:
                 price = book.best_ask if side is Side.BUY else book.best_bid
             if price is None:
                 raise RiskViolation("no_price", "signal has no price and no book is available")
-            size = self.risk.size_order(
+            size, binding = self.risk.size_order_explained(
                 side=side,
                 price=price,
                 token_id=signal.token_id,
                 weight=signal.size_weight,
-                depth=_visible_depth(book, side),
+                depth=_reachable_depth(book, side, price),
             )
 
         price = self.guards.round_price(price, signal.token_id)
@@ -236,6 +237,23 @@ class ExecutionEngine:
                 )
             raise RiskViolation(
                 "no_size", f"sizing produced no executable size at price {price}"
+            )
+        min_size = self.guards.config.min_size
+        if not reduce_only and size < min_size:
+            # The size is not zero, it is just too small to be sent.  Name the
+            # limit that produced it: "size 0.53 below 5.0" sent the operator
+            # looking for a minimum-size problem while the real cause was an
+            # exhausted per-market allowance or a thin book.
+            raise RiskViolation(
+                _short_size_rule(binding),
+                _short_size_reason(
+                    binding,
+                    size=size,
+                    min_size=min_size,
+                    headroom=self.risk.market_headroom(
+                        side=side, price=price, token_id=signal.token_id
+                    ),
+                ),
             )
         order = Order(
             token_id=signal.token_id,
@@ -329,15 +347,71 @@ class ExecutionEngine:
 __all__ = ["ExecutionEngine", "ExecutionResult"]
 
 
-def _visible_depth(book: OrderBook | None, side: Side, levels: int = 3) -> Decimal | None:
-    """Resting size we can see on the side we want to trade.
+#: Rule names for the limits that can leave a sized order below the minimum
+#: order size.  Each one names a different operator action, so the report has
+#: to be specific.
+_SHORT_SIZE_RULES = {
+    "headroom": "insufficient_headroom",
+    "depth": "insufficient_depth",
+    "cash": "insufficient_cash",
+    "max_order_size": "min_order_size",
+}
 
-    Only the top levels are counted: deeper liquidity is not reliably
-    reachable within a reasonable slippage, so it must not inflate the size.
+
+def _short_size_rule(binding: str) -> str:
+    """Map the binding size limit to the rule that is reported."""
+    return _SHORT_SIZE_RULES.get(binding, "min_order_size")
+
+
+def _short_size_reason(
+    binding: str,
+    *,
+    size: Decimal,
+    min_size: Decimal,
+    headroom: Decimal,
+) -> str:
+    """Explain why the sized order is below the minimum order size."""
+    if binding == "headroom":
+        return (
+            f"the per-market position limit leaves only {size} shares "
+            f"(headroom {headroom:.2f}), which is below the minimum order "
+            f"size {min_size}"
+        )
+    if binding == "depth":
+        return (
+            f"the reachable liquidity only allows {size} shares, which is "
+            f"below the minimum order size {min_size}"
+        )
+    if binding == "cash":
+        return (
+            f"the available cash only allows {size} shares, which is below "
+            f"the minimum order size {min_size}"
+        )
+    return f"size {size} below {min_size}"
+
+
+def _reachable_depth(
+    book: OrderBook | None,
+    side: Side,
+    limit_price: Decimal | None,
+    levels: int = 5,
+) -> Decimal | None:
+    """Resting size a limit order at ``limit_price`` can actually reach.
+
+    A limit order only fills against the levels it crosses: a buy at
+    ``limit_price`` hits the asks priced at or below it, a sell hits the bids
+    priced at or above it.  Counting the top of the book regardless of the
+    limit produced orders that were far larger than the liquidity at the
+    touch; they stayed half filled and the remainder had to be unwound in
+    many pieces.
+
+    ``None`` means "unknown" (no book, no price); ``0`` means "nothing is
+    reachable at this price", which must not be treated as "no limit".
     """
-    if book is None:
+    if book is None or limit_price is None or limit_price <= 0:
         return None
-    visible = book.asks[:levels] if side is Side.BUY else book.bids[:levels]
-    if not visible:
-        return None
-    return sum((lvl.size for lvl in visible), Decimal(0))
+    if side is Side.BUY:
+        reachable = [lvl for lvl in book.asks[:levels] if lvl.price <= limit_price]
+    else:
+        reachable = [lvl for lvl in book.bids[:levels] if lvl.price >= limit_price]
+    return sum((lvl.size for lvl in reachable), Decimal(0))

@@ -489,20 +489,79 @@ position after: 3.5        <-- 永久无法平掉
 
 配套的本地配置修复（`config/config.local.yaml`，gitignored，不入库）：换成 "Will Avengers: Doomsday be the top grossing movie of 2026?" 的 Yes/No 两条腿（spread ≈ 0.006、深度 ≈ 10 万），实测 `pmbot paper --config config\config.local.yaml --iterations 3 --duration 30` → 9.5 s、orders_submitted 3、positions 2、equity 996.99、`last_error` 为空。
 
+### 9.4 补充修复：paper 运行 21 笔全亏的根因
+
+背景：本机用真实行情跑 `pmbot paper`，**21 笔交易 0 胜 21 负**，总收益 −3.93%，最大回撤 4.08%。本节记录用录制的盘口快照（`data/paper.sqlite`，2854 本 / 每 token 1427 条）逐笔回放定位到的根因与对应修复。**这一轮的核心结论不是"策略调参"，而是执行链上的五个机制性缺陷**——它们让每一笔交易都注定亏损，与行情好坏无关。
+
+#### 逐笔证据
+
+先量化被录制行情本身（`tmp_edge.py` 的分析）：
+
+- 两个 token 完全对称：Yes mid `0.5360–0.5535`、No mid `0.4465–0.4640`，**整小时总波动仅 0.0175**；
+- **平均价差 0.013127**（≈ 2.5% 价位）；10/20/40/60 个快照后（20/40/80/120 s）的平均绝对 mid 移动仅 **0.000434 / 0.000592 / 0.000801 / 0.000933**——比价差小 15–20 倍；
+- 平均 |imbalance| = 0.4555，但反转边际为**负**（h=20 时 −0.00014，命中率 16.4%），动量边际为正但幅度比价差小两个数量级。
+
+也就是说：**这个市场在录制的一小时里，任何策略都赚不到钱**。能做的只有两件事——不交易，或者亏得更少。以下五个根因做的正是后者，加上闸门后者的效果。
+
+#### 根因与修复
+
+| 条目 | 现象 | 处置 | 位置 | 回归测试 |
+| --- | --- | --- | --- | --- |
+| **P1** | **策略对持仓完全无感**：反向信号被当成新开仓，于是每次"平仓"其实是在触价换手，2 秒后又同向重入。回放中 21/21 笔都由反向信号平掉，且第 `[4]/[5]` 笔平仓后第 `[6]/[7]` 笔立即同向重入 | 策略改为**持仓感知**：同向信号 HOLD（不再重复开仓／重入）、反向信号 CLOSE（平仓而不是翻仓，翻仓会跨两次价差并留下残仓）、并新增止盈（mid 相对入场价移动 ≥ `spread × take_profit_spreads`） | `strategy/strategies.py` | 5 条 |
+| **P2** | **止损尺度错配**：止损阈值 = `equity × stop_loss_pct` = 20 USD，而仓位只有 230 USD——要亏 8.6% 才触发。2854 本盘口里**一次都没触发过**，仓位一直在流血 | `stop_loss_pct` 语义改为**相对入场价**（默认 0.03，即入场价的 3%），多空对称；止损距离随仓位大小自动缩放。**注意 sizing 的计划止损距离仍用 `max_price_deviation`**（否则会把仓位放大数倍），两种距离在 `docs/RISK_CONTROLS.md` 第 4 节写明 | `risk/manager.py`、`config.py`、`config.yaml` | 4 条 |
+| **P3** | **下单量按"前 3 档深度"算，但限价只能吃到触价档**：500 股的单实际只成交 140.37 股，剩下 390 股被拆成 20 多次小单去平，每次都重新跨价差 | 下单量改按**限价可达档位**计深度：买入只累加 `price <= limit_price` 的 ask 档，卖出只累加 `price >= limit_price` 的 bid 档（`_reachable_depth`） | `execution/engine.py` | 2 条 |
+| **P4** | **没有成本闸门**：市场 1 小时波动 0.0175 < 平均价差 0.0131 × N，每次往返都在给价差打工。价差 0.006–0.022，46 s 中位 mid 变动 0.0000 | 入场前要求近期波动足够：新增**成本闸门**（`edge_multiple` / `edge_history`） | `strategy/strategies.py` | 2 条 |
+| **P5** | **归因错误**：`size 0.53 below 5.0` 把"仓位上限已用尽"说成"手数不足最小单量"，操作者会去查错的方向 | `size_order_explained()` 返回真正起约束的那一项（`risk_model` / `headroom` / `depth` / `max_order_size` / `cash`），`engine._build_order` 据此报 `insufficient_headroom` / `insufficient_depth` / `insufficient_cash` | `risk/manager.py`、`execution/engine.py` | 2 条 |
+| **P6** | **闸门比策略自己的目标还弱**：P4 的闸门只要求近期波动 ≥ 1 个价差，而止盈目标在 3 个价差之外——目标不可达时，仓位只能被止损平掉，每笔必亏；而且历史窗口未满时闸门直接放行，**3 笔亏损入场恰好都发生在回放的最开始**（第 1、2 笔下单） | 闸门要求近期 mid 极差覆盖**止盈目标距离**：`required = spread × max(edge_multiple, take_profit_spreads)`；同时**未测量市场不交易**——`edge_history` 个快照收齐前不产生入场信号（成本闸门在"没有数据"时无法论证市场能覆盖成本） | `strategy/strategies.py` | 3 条 |
+| **P7** | **交易统计把部分平仓算成多笔交易**：一笔 500 股的仓位被拆成 4 单平掉，统计器就把 4 个平仓各记一笔"亏损交易"，报告显示 `num_trades=15`（真实只有 3 笔），`avg_loss` 也随之失真 | `_TradeTracker` 在仓位**完全平掉**时才记一笔交易，退出价取成交量加权均价，pnl 取各次平仓之和 | `simulation/backtest.py` | 1 条 |
+
+另修一处安全底线：`check_size()` 对 `reduce_only` 订单**同时豁免** `min_order_size` 与 `max_order_size`（原先只豁免最小值），否则超过 `max_order_size` 的仓位永远平不掉。
+
+#### 修复前后的回放对比
+
+同一份录制数据、同一策略、同一种子（seed=7）：
+
+| 指标 | 修复前 | 修复后（仅 P1–P5） | 修复后（含 P6 闸门） |
+| --- | --- | --- | --- |
+| final_equity | 960.71 | 974.37 | **1000.00** |
+| total_return | −3.93% | −2.56% | **0.00%** |
+| max_drawdown | 4.08% | 2.59% | **0.00%** |
+| num_trades（修复 P7 后为准） | 21（0 胜） | 3（0 胜） | **0** |
+| orders_submitted | 95 | 51 | **0** |
+| signals_actionable | 1436 | 332 | 0 |
+
+**最终结果是这个市场上一笔都不做。** 这正是正确的结论：该市场的 mid 在一小时内总共只走了 0.0175，而止盈目标是 3 个价差（0.039），目标在物理上不可达，任何入场都只能以止损收场。机器人现在的行为是"拒绝交易"，而不是"每笔亏一点"。
+
+需要注意：这不是"修好了就能赚钱"。修复的是**机制性缺陷**（策略不知道自己有仓位、止损尺度错配、下单量超过可达流动性、缺成本闸门、报错归因错误）；**能否盈利取决于市场本身有没有边际**，而这一段录制行情没有。
+
+#### 复现方式
+
+```powershell
+# 回放录制数据（需要 data/paper.sqlite）
+.\.venv\Scripts\python.exe tmp_replay.py        # 打印关键指标
+.\.venv\Scripts\python.exe tmp_edge.py          # 行情边际分析（波动 vs 价差）
+```
+
+回放脚本属于一次性分析工具，不入库；回归测试 `tests/test_regressions.py` 的 P1–P7 分组即为这五个根因的长期守护。
+
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
 
-- 测试套件：**156 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 46/46 通过）；
-- 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出；
-- 确定性检查：同种子连跑两次输出一致（sha256[:16] = `c4c54aa682889009`）；
-- 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成。
+- 测试套件：**174 passed / 0 failed / 0 errors / 0 skipped**（`tests/test_regressions.py` 63/63 通过，`tests/test_strategy.py` 11/11 通过）；
+- 仿真场景（calm / volatile / illiquid / stressed）：四个场景 `exit_code = 0`，指标正常产出。修复前后对比：calm 由 20 笔 / +4.09% / 最大回撤 7.92% 变为 **27 笔 / +1.75% / 最大回撤 1.30%**（Sharpe 0.320 → 0.877）；volatile 由 6 笔 / −6.51% / 最大回撤 32.61% 变为 **9 笔 / −1.56% / 最大回撤 3.72%**；
+- 确定性检查：同种子连跑两次输出一致（sha256[:16] = `433ef327e03ee8b1`）；
+- 产物：`artifacts/test_report.md`、`artifacts/test_results.json` 已按新测试数重新生成；
+- 录制数据回放（`data/paper.sqlite`，2854 本盘口，同一种子）：修复前 final_equity 960.71 / −3.93% / 21 笔全亏，修复后 **1000.00 / 0.00% / 0 笔**——该市场在录制的一小时内 mid 总波动 0.0175 < 止盈目标 0.039，目标不可达，闸门正确地拒绝入场。
 
 ### 修复后仍然存在的边界
 
+- **这一轮修的是机制，不是策略的盈利能力**：修复后机器人在被录制的那段行情里选择**不交易**，而不是"找到了 alpha"。换一个真实有边际的市场，这些修复同样生效（持仓感知、止损尺度、可达深度、成本闸门），但能否赚钱仍取决于市场本身。
+- **`stop_loss_pct` 的语义变更具有破坏性**：默认值由 `0.02` 改为 `0.03`，且含义由"权益比例"改为"入场价比例"。既有配置文件若显式写死 `stop_loss_pct: 0.02`，行为会与新语义不符（变成"入场价的 2%"），需复核。同时 **sizing 的计划止损距离仍用 `max_price_deviation`**，两种距离的差异已在 `docs/RISK_CONTROLS.md` 第 4 节写明。
 - **无出网权限**：修复后的 live 路径仍只能靠桩客户端（`ExchangeDouble` 等）覆盖，**真实交易所响应未经本机验证**。H1 的交易所侧行为（`orderID` 与 `clientOrderID` 的实际形状、`not_canceled` 的确切结构）仍需在有网环境用小额度实盘复核。
 - 第 8 节列出的未覆盖范围（真实撮合与手续费模型、真实 `/book` 字段单位、多线程并发）**不在本次修复目标内**，状态不变。
 - 13 个 Low 项未修复，其中包含"零成交被报成部分成交""纸面成交 ID 不唯一""掩码泄露 8 位密钥"等，建议后续单独排期。
+- **平仓仍会被拆成多单**：限价只能吃到触价档位的流动性，一笔 500 股的仓位需要多次平仓才能清掉（每次都重新跨价差）。这是纸面撮合模型的简化所致，live 侧限价单会挂单等待，实际拆单次数应少于回放。
 
 ---
 

@@ -59,11 +59,26 @@ class BacktestResult:
 
 
 class _TradeTracker:
-    """Turns fills into round-trip trades for reporting."""
+    """Turns fills into round-trip trades for reporting.
+
+    A position is usually closed in *several* pieces: the limit order only
+    reaches the liquidity that is resting at the touch price, the remainder
+    is closed by the next order, and so on.  Every one of those fills used to
+    be booked as a separate trade, which inflated the trade count and split
+    one round trip into four "losing trades" - a report that no longer
+    described what actually happened.
+
+    The tracker therefore keeps the entry open until it is fully closed and
+    only then books *one* trade, with the volume-weighted exit price and the
+    summed P&L of all the closing fills.
+    """
 
     def __init__(self) -> None:
         self.trades: list[Trade] = []
-        self._entry: dict[str, tuple[str, float, float]] = {}  # token -> (side, price, size)
+        # token -> (side, entry price, open size)
+        self._entry: dict[str, tuple[str, float, float]] = {}
+        # token -> (closed size, exit notional, realised pnl)
+        self._exit: dict[str, tuple[float, float, float]] = {}
 
     def on_fill(self, token_id: str, side: Side, price: float, size: float, ts: int) -> None:
         entry = self._entry.get(token_id)
@@ -78,22 +93,29 @@ class _TradeTracker:
             return
         closed = min(entry_size, size)
         pnl = (price - entry_price) * closed if entry_side == "BUY" else (entry_price - price) * closed
+        exit_size, exit_notional, exit_pnl = self._exit.get(token_id, (0.0, 0.0, 0.0))
+        self._exit[token_id] = (exit_size + closed, exit_notional + price * closed, exit_pnl + pnl)
+
+        remaining_entry = entry_size - closed
+        if remaining_entry > 1e-9:
+            # The position is only partially closed - keep it open and wait
+            # for the rest of the exit.
+            self._entry[token_id] = (entry_side, entry_price, remaining_entry)
+            return
+
+        self._entry.pop(token_id, None)
+        exit_size, exit_notional, exit_pnl = self._exit.pop(token_id, (0.0, 0.0, 0.0))
         self.trades.append(
             Trade(
                 token_id=token_id,
                 side=entry_side,
                 entry_price=entry_price,
-                exit_price=price,
-                size=closed,
-                pnl=pnl,
+                exit_price=(exit_notional / exit_size) if exit_size else price,
+                size=exit_size,
+                pnl=exit_pnl,
                 ts=ts,
             )
         )
-        remaining_entry = entry_size - closed
-        if remaining_entry > 1e-9:
-            self._entry[token_id] = (entry_side, entry_price, remaining_entry)
-        else:
-            self._entry.pop(token_id, None)
 
 
 class BacktestEngine:

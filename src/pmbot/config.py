@@ -155,7 +155,13 @@ class RiskConfig:
     max_price_deviation: float = 0.05
     min_order_size: float = 5.0
     max_order_size: float = 500.0
-    stop_loss_pct: float = 0.02
+    # Stop distance as a fraction of the *entry price* of a position, not of
+    # the portfolio equity: a stop has to scale with the position it
+    # protects.  This is the distance of the *defensive* stop; the sizing
+    # model keeps using ``max_price_deviation`` as its planned stop distance
+    # (see ``RiskManager.size_order_explained``), so keep this value at or
+    # below ``max_price_deviation``.
+    stop_loss_pct: float = 0.03
     max_book_participation: float = 0.25
 
     def validate(self) -> None:

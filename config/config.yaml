@@ -41,6 +41,12 @@ strategy:
     min_depth: 50.0
     mode: "reversion"       # reversion | momentum
     size_weight: 1.0
+    take_profit_spreads: 3.0  # close a position when the mid moved this many spreads in favour
+    edge_multiple: 1.0        # an entry needs a recent mid range of at least this many spreads
+    edge_history: 20          # snapshots the edge gate looks at; no entry before that many are collected
+    # The edge gate refuses an entry unless the recent mid range covers the
+    # take-profit target - it is never weaker than take_profit_spreads spreads.
+    # A market that cannot reach the target can only be stopped out.
 
 risk:
   bankroll: 1000.0
@@ -56,8 +62,8 @@ risk:
   max_price_deviation: 0.05
   min_order_size: 5.0
   max_order_size: 500.0
-  stop_loss_pct: 0.02          # close a position when the unrealised loss reaches 2% of equity
-  max_book_participation: 0.25  # never take more than 25% of the visible top-3 depth
+  stop_loss_pct: 0.03          # close a position when the price moved 3% against the entry price
+  max_book_participation: 0.25  # never take more than 25% of the depth reachable at the limit price
 
 execution:
   order_timeout_s: 30.0

@@ -19,7 +19,7 @@ The suite is offline: no test touches the network. Every HTTP interaction is
 mocked at the transport level, and the live-exchange code path is exercised
 through a stubbed `py-clob-client`.
 
-**Current status: 156 tests, 156 passed, 0 failed, 0 errors, 0 skipped.**
+**Current status: 174 tests, 174 passed, 0 failed, 0 errors, 0 skipped.**
 
 ---
 
@@ -32,7 +32,7 @@ through a stubbed `py-clob-client`.
 | `tests/test_clob_client.py` | 6 | market/book/price parsing, tick-size lookup, order placement and cancellation through a stubbed trading client |
 | `tests/test_risk.py` | 13 | fixed-fractional sizing, per-market headroom (long **and** short), closing trades always allowed, liquidity-aware sizing, cash reserve, daily loss, drawdown, exposure, order-rate limits, stop-loss signals, avg-cost P&L accounting |
 | `tests/test_guards.py` | 11 | kill switch, open-order cap, duplicate suppression, price range, tick multiple, price band, size bounds, idempotency key stability |
-| `tests/test_strategy.py` | 10 | imbalance computation, spread filter, depth filter, threshold, reversion vs momentum direction, momentum strategy, HOLD signals |
+| `tests/test_strategy.py` | 11 | imbalance computation, spread filter, depth filter, threshold, reversion vs momentum direction, momentum strategy, HOLD signals, position awareness (no second order into an open position, opposite signal closes it), take-profit exit, edge gate (profit target out of reach / market not measured yet) |
 | `tests/test_paper_broker.py` | 8 | limit-price correctness (a limit is never violated), partial fills, VWAP of the filled part, resting remainder, sweep pricing for larger orders, cancellation |
 | `tests/test_engine.py` | 9 | the full safety chain, every rejection rule, retry behaviour, auth errors failing fast, kill switch after consecutive failures, fill collection |
 | `tests/test_simulation.py` | 11 | deterministic generation, tick-grid alignment, scenario differences, backtest accounting, metrics maths, drawdown, Sharpe/Sortino |
@@ -41,7 +41,7 @@ through a stubbed `py-clob-client`.
 | `tests/test_live_path.py` | 6 | the live broker against a stubbed exchange: order building, signing call, ack parsing, empty `associate_trades` payloads, cancellation |
 | `tests/test_app.py` | 4 | trading loop wiring, stop-loss execution, shutdown cancelling open orders, `doctor` report |
 | `tests/test_cli.py` | 4 | `simulate`, `doctor`, argument parsing, exit codes (including the `live` refusal without `--yes`) |
-| `tests/test_regressions.py` | 46 | one test per defect reported in `CODE_REVIEW.md` (H1–H3, M1–M8, R1–R9): order-id correlation, close pricing, gross exposure, sizing rules, config errors, alert storms, backtest equity, metric names, doctor tri-state, CLI option position, config source in errors, empty order books, loop heartbeat, live-token helper |
+| `tests/test_regressions.py` | 63 | one test per defect reported in `CODE_REVIEW.md` (H1–H3, M1–M8, R1–R9, P1–P7): order-id correlation, close pricing, gross exposure, sizing rules, config errors, alert storms, backtest equity, metric names, doctor tri-state, CLI option position, config source in errors, empty order books, loop heartbeat, live-token helper, position-aware strategy, entry-relative stop-loss, limit-reachable depth, size-rejection attribution, always-closable positions, profit-target edge gate, partial-exit accounting |
 
 ---
 
@@ -88,15 +88,18 @@ From `artifacts/test_report.md`, generated with the code in this repository:
 
 | scenario | seed | steps | reject rate | fill ratio | trades | return | max DD | Sharpe | risk blocks |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| calm | 42 | 400 | 0.0 | 1.0 | 22 | +1.64% | 9.83% | 0.155 | 101 |
-| volatile | 13 | 400 | 0.0 | 1.0 | 1 | −3.09% | 23.73% | 0.197 | 67 |
+| calm | 42 | 400 | 0.0 | 1.0 | 27 | +1.75% | 1.30% | 0.877 | 80 |
+| volatile | 13 | 400 | 0.0 | 1.0 | 9 | −1.56% | 3.72% | −0.252 | 2 |
 | illiquid | 7 | 400 | 0.0 | 1.0 | 0 | 0.00% | 0.00% | 0.000 | 0 |
 | stressed | 99 | 400 | 0.25 | 0.6 | 0 | 0.00% | 0.00% | 0.000 | 0 |
 
 **How to read this table:**
 
+* `trades` counts **round trips**: a position that is closed in several pieces
+  (the limit order only reaches the liquidity resting at the touch price) is
+  booked as one trade with the volume-weighted exit price.
 * `risk blocks` counts actions the risk manager rejected. The calm scenario
-  shows 101 rejections for 22 executed trades — the portfolio limits are
+  shows 80 rejections for 27 executed trades — the portfolio limits are
   binding, which is the intended behaviour, not a defect.
 * A large share of those blocks is `max_orders_per_minute`: a 400-step
   simulation completes in a fraction of a second, so all of its orders fall
@@ -107,9 +110,9 @@ From `artifacts/test_report.md`, generated with the code in this repository:
   blocks: the market filters fired on every step (spread wider than
   `strategy.max_spread`, or depth below `strategy.min_depth`). A bot that
   refuses to trade a thin book is behaving correctly.
-* `volatile` shows a −3.09% return with a 23.73% drawdown: the defensive
-  stop-loss bounded the loss, but the scenario is harsher than the strategy's
-  edge. This is the honest result and is reported as-is.
+* `volatile` shows a −1.56% return with a 3.72% drawdown: the defensive
+  stop-loss and the edge gate bounded the loss, but the scenario is harsher
+  than the strategy's edge. This is the honest result and is reported as-is.
 * The returns are **not** an alpha claim. The synthetic market is generated by
   a model with a persistent order-flow pressure state, and the imbalance
   strategy trades that same structure, so the backtest measures plumbing, not

@@ -102,11 +102,34 @@ retrying.
 | `size_weight` | float | `1.0` | scales the risk budget of the resulting order |
 | `price_offset_ticks` | int | `0` | shift the working price by this many ticks (negative = more aggressive) |
 | `tick` | float | `0.01` | tick used to round the strategy's own price |
+| `take_profit_spreads` | float | `3.0` | close an open position when the mid moved this many spreads in its favour |
+| `edge_multiple` | float | `1.0` | an entry needs a recent mid range of at least this many spreads |
+| `edge_history` | int | `20` | number of recent snapshots the edge gate looks at |
 
 The imbalance is `(bid_size - ask_size) / (bid_size + ask_size)` over the top
 `levels`. In `reversion` mode a bid-heavy book is treated as an overreaction and
 traded in the opposite direction; in `momentum` mode it is treated as genuine
 pressure and traded with it.
+
+The strategy is **position aware**: it never sends a second order into a
+position it already holds. A signal in the direction of the open position is
+ignored, a signal against it closes the position (instead of flipping it), and
+an open position is closed with a profit once the mid has moved
+`take_profit_spreads` spreads in its favour.
+
+**The edge gate.** Before an entry is produced, the recent range of the mid
+(the highest minus the lowest mid of the last `edge_history` snapshots) has to
+cover the distance to the take-profit target. The required range is
+
+```
+required = spread * max(edge_multiple, take_profit_spreads)
+```
+
+so the gate is never weaker than the strategy's own profit target: a market
+that cannot reach the target can only be closed by the stop, and every round
+trip in it loses money by construction. No entry is produced before
+`edge_history` snapshots have been collected — an unmeasured market cannot be
+shown to pay for a trade. Set `edge_multiple` to `0` to switch the gate off.
 
 ### `momentum` parameters
 
@@ -141,8 +164,8 @@ All of these are validated on load; a value outside the allowed range raises
 | `max_price_deviation` | float | `0.05` | maximum distance between the order price and the reference price; also the stop distance used by the sizing model. In (0, 1] |
 | `min_order_size` | float | `5.0` | minimum order size in shares. Must be > 0 |
 | `max_order_size` | float | `500.0` | maximum order size in shares. Must be ≥ `min_order_size` |
-| `stop_loss_pct` | float | `0.02` | flatten a position when its unrealised loss reaches this fraction of equity. In (0, 1] |
-| `max_book_participation` | float | `0.25` | an order may never take more than this fraction of the visible top-3 depth. In (0, 1] |
+| `stop_loss_pct` | float | `0.03` | flatten a position when the price moved this fraction **against the entry price**. In (0, 1] |
+| `max_book_participation` | float | `0.25` | an order may never take more than this fraction of the depth that is reachable at its limit price. In (0, 1] |
 
 See [`RISK_CONTROLS.md`](RISK_CONTROLS.md) for the exact behaviour of every limit.
 

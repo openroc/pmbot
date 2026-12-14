@@ -30,16 +30,31 @@ def context(book: OrderBook, history=None) -> StrategyContext:
     return StrategyContext(book=book, portfolio=Portfolio(), history=history or [])
 
 
+def measured_history(count: int = 20) -> list[OrderBook]:
+    """A history wide enough for the edge gate to let an entry through.
+
+    The imbalance strategy refuses to open a position in a market it has not
+    measured yet, so the signal tests have to give it something to measure.
+    """
+    return [
+        make_book(
+            bid=str(Decimal("0.30") + Decimal("0.01") * i),
+            ask=str(Decimal("0.32") + Decimal("0.01") * i),
+        )
+        for i in range(count)
+    ]
+
+
 def test_reversion_fades_bid_heavy_book():
     strategy = OrderBookImbalanceStrategy(threshold=0.3, min_depth=0.0, max_spread=0.1)
-    signal = strategy.on_book(context(bid_heavy_book()))
+    signal = strategy.on_book(context(bid_heavy_book(), history=measured_history()))
     assert signal.action is Action.SELL
     assert signal.price == Decimal("0.49")
 
 
 def test_reversion_buys_ask_heavy_book():
     strategy = OrderBookImbalanceStrategy(threshold=0.3, min_depth=0.0, max_spread=0.1)
-    signal = strategy.on_book(context(ask_heavy_book()))
+    signal = strategy.on_book(context(ask_heavy_book(), history=measured_history()))
     assert signal.action is Action.BUY
     assert signal.price == Decimal("0.51")
 
@@ -48,8 +63,16 @@ def test_momentum_mode_follows_the_book():
     strategy = OrderBookImbalanceStrategy(
         threshold=0.3, min_depth=0.0, max_spread=0.1, mode="momentum"
     )
-    signal = strategy.on_book(context(bid_heavy_book()))
+    signal = strategy.on_book(context(bid_heavy_book(), history=measured_history()))
     assert signal.action is Action.BUY
+
+
+def test_an_unmeasured_market_is_not_traded():
+    """Before the fix the very first signals opened a position blind."""
+    strategy = OrderBookImbalanceStrategy(threshold=0.3, min_depth=0.0, max_spread=0.1)
+    signal = strategy.on_book(context(bid_heavy_book(), history=measured_history(5)))
+    assert signal.action is Action.HOLD
+    assert "warming up" in signal.reason
 
 
 def test_wide_spread_produces_no_signal():

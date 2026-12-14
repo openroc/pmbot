@@ -127,18 +127,32 @@ on a stale price.
 (`HOLD` / `BUY` / `SELL` / `CLOSE`), token id, price, confidence, size weight
 and a human-readable reason. `is_actionable` is false for `HOLD`.
 
+The context carries the book, the portfolio (so a strategy knows what it
+already holds), the recent history of the token and the current time. The
+`order_book_imbalance` strategy uses all three:
+
+* it is **position aware** — a signal in the direction of an open position is
+  ignored, a signal against it closes the position, and a position is closed
+  with a profit after `take_profit_spreads` spreads,
+* it applies an **edge gate** before every entry — the recent range of the mid
+  has to cover the distance to the take-profit target, and the market has to be
+  measured (`edge_history` snapshots) before it is traded at all.
+
 Adding a strategy means implementing `on_book` and registering it in
 `STRATEGY_REGISTRY` (`src/pmbot/strategy/strategies.py`); nothing else in the
 system has to change.
 
 ### `risk/`
 
-* `RiskManager` — sizing (`size_order`), portfolio limits (`check_limits`,
-  `evaluate`), exposure accounting (`market_headroom`), defensive stop
-  (`stop_loss_signals`), equity tracking (day equity, peak equity, drawdown).
+* `RiskManager` — sizing (`size_order`, `size_order_explained`), portfolio
+  limits (`check_limits`, `evaluate`), exposure accounting (`market_headroom`),
+  defensive stop (`stop_loss_signals` — the distance is
+  `stop_loss_pct` of the **entry price**), equity tracking (day equity, peak
+  equity, drawdown).
 * `GuardSet` — per-order hygiene: kill switch, open-order cap, duplicate
   suppression window, price range, tick multiple, price band, size bounds, and
-  the idempotency key.
+  the idempotency key. A reduce-only order is exempt from both size bounds, so
+  a position can always be flattened.
 
 ### `execution/`
 
