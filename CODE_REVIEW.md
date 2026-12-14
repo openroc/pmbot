@@ -544,6 +544,8 @@ position after: 3.5        <-- 永久无法平掉
 
 回放脚本属于一次性分析工具，不入库；回归测试 `tests/test_regressions.py` 的 P1–P7 分组即为这五个根因的长期守护。
 
+**测试有效性核验**：本轮新增 **18 条**回归测试（P1–P7，`tests/test_regressions.py` + `tests/test_strategy.py`）。把 `src/pmbot` 切回上一版（`4eb797a`）运行这 18 条，**17 条失败**（唯一通过的是 `test_p1_an_entry_is_allowed_when_the_market_moves`——它是"闸门不能变成永不交易"的守护栏用例，前后都应通过）；切回修复版后 **18/18 通过**，全量套件 **174 passed**。
+
 ### 修复后的验证证据
 
 `scripts/verify.py`（退出码 0）：
