@@ -125,7 +125,17 @@ class TradingApp:
         )
         self.broker = broker or self._build_broker()
         self.engine = ExecutionEngine(
-            self.broker, self.risk, self.guards, self.monitor, settings, on_fill=self._record_fill
+            self.broker,
+            self.risk,
+            self.guards,
+            self.monitor,
+            settings,
+            # The paper venue fills synchronously at submit time - there is no
+            # queue to wait for, so a resting remainder is pulled right away
+            # instead of blocking the trading loop.  The live venue fills in
+            # the background, so the engine waits for the fills.
+            wait_for_fills=self.settings.is_live,
+            on_fill=self._record_fill,
         )
         self.collector: MarketDataCollector | None = None
         self._started_at = time.time()
@@ -315,6 +325,10 @@ class TradingApp:
         market has been quiet.
         """
         results = []
+        # Pull the orders that are still resting.  A partially filled order
+        # stays open at the venue; without this sweep it would keep its guard
+        # slot forever and block the stop-loss order.
+        self.engine.sweep_resting_orders()
         if self.collector is None:
             return results
         if self._last_received is not None:
@@ -532,7 +546,7 @@ class TradingApp:
         logger.info(
             "heartbeat: %d iteration(s), books %d/%d (fresh %d, quiet %d, quiet polls %d), "
             "poll failures %d, errors %d, orders submitted %d, blocked %d, "
-            "positions %d, equity %.2f, uptime %.0fs",
+            "open orders %d, positions %d, equity %.2f, uptime %.0fs",
             iterations,
             books,
             tokens,
@@ -543,6 +557,7 @@ class TradingApp:
             status.errors,
             status.orders_submitted,
             status.orders_blocked,
+            status.open_orders,
             status.positions,
             status.equity,
             status.uptime_s,

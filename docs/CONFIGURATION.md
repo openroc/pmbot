@@ -169,7 +169,7 @@ All of these are validated on load; a value outside the allowed range raises
 | `min_cash_reserve` | float | `0.10` | fraction of cash that may never be spent. In [0, 1) |
 | `max_orders_per_minute` | int | `10` | order-rate limit. Must be > 0 |
 | `max_orders_per_day` | int | `2000` | daily order-count limit |
-| `max_open_orders` | int | `8` | maximum simultaneously resting orders |
+| `max_open_orders` | int | `8` | maximum simultaneously resting orders. A **reduce-only** order (a stop-loss) is exempt: a bot that is not allowed to close would hold a losing position |
 | `max_price_deviation` | float | `0.05` | maximum distance between the order price and the reference price; also the stop distance used by the sizing model. In (0, 1] |
 | `min_order_size` | float | `5.0` | minimum order size in shares. Must be > 0 |
 | `max_order_size` | float | `500.0` | maximum order size in shares. Must be ≥ `min_order_size` |
@@ -184,8 +184,8 @@ See [`RISK_CONTROLS.md`](RISK_CONTROLS.md) for the exact behaviour of every limi
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `order_timeout_s` | float | `30.0` | how long the engine waits for fills before giving up |
-| `cancel_on_timeout` | bool | `true` | cancel a still-resting order when the timeout expires |
+| `order_timeout_s` | float | `30.0` | how long the engine waits for fills before giving up; also the maximum lifetime of a still-resting order before the sweeper pulls it |
+| `cancel_on_timeout` | bool | `true` | cancel a still-resting order when the timeout expires. With `false` the order keeps its slot in `max_open_orders` on purpose - the bot then blocks itself once the cap is reached |
 | `max_attempts` | int | `3` | submission attempts per order. Must be > 0 |
 | `retry_backoff_s` | float | `1.0` | base delay between attempts (`base * attempt`) |
 | `duplicate_window_s` | float | `60.0` | window in which an identical order is suppressed |

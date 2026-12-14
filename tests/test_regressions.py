@@ -796,7 +796,10 @@ def test_partial_missing_book_warns_once_per_token(settings, caplog):
 
     records, handler, logger, previous_level = _capture()
     try:
-        app.run(duration_s=0.2, max_iterations=10)
+        # the wall-clock budget must not be the stop condition here: on a loaded
+        # machine a single iteration can already overrun a tiny deadline and the
+        # "the loop keeps going" assertion below would fail for no real reason.
+        app.run(duration_s=30.0, max_iterations=10)
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous_level)

@@ -31,7 +31,7 @@ from ..monitoring import ErrorMonitor
 from ..risk.guards import GuardSet
 from ..risk.manager import RiskManager
 from ..strategy.base import Action, Signal
-from .broker import Broker, OrderAck
+from .broker import Broker, OrderAck, OrderState
 
 logger = get_logger("execution")
 
@@ -81,6 +81,11 @@ class ExecutionEngine:
         self.on_fill = on_fill
         self.consecutive_failures = 0
         self.stats = {"submitted": 0, "filled": 0, "rejected": 0, "failed": 0, "blocked": 0}
+        # When an order was sent and is still resting at the venue.  The
+        # timestamp is what the sweeper uses to pull an order that never
+        # completed - without it a partially filled order would occupy one of
+        # the ``max_open_orders`` slots forever.
+        self._resting_since: dict[str, float] = {}
 
     # -- public API --------------------------------------------------------
     def execute(
@@ -134,6 +139,7 @@ class ExecutionEngine:
         self.risk.register_order()
         self.guards.mark_sent(order)
         self.guards.register_open(order)
+        self._resting_since[order.client_order_id] = time.monotonic()
         self.stats["submitted"] += 1
 
         ack, attempts, error = self._submit_with_retries(order)
@@ -146,7 +152,7 @@ class ExecutionEngine:
                 self.guards.engage_kill_switch(
                     f"{self.consecutive_failures} consecutive order failures"
                 )
-            self.guards.resolve_open(order.client_order_id)
+            self._resolve_open(order.client_order_id)
             result.ok = False
             result.reason = error or "order submission failed"
             result.rule = "order_submission_failed"
@@ -155,7 +161,7 @@ class ExecutionEngine:
         if not ack.accepted:
             self.stats["rejected"] += 1
             self.monitor.record_error("order_rejected", ack.error, token_id=order.token_id)
-            self.guards.resolve_open(order.client_order_id)
+            self._resolve_open(order.client_order_id)
             result.ok = False
             result.reason = ack.error or "order rejected"
             result.rule = "order_rejected"
@@ -180,8 +186,10 @@ class ExecutionEngine:
             result.rule = "partially_filled"
         if fills:
             self.stats["filled"] += 1
-        if ack.status is OrderStatus.MATCHED:
-            self.guards.resolve_open(order.client_order_id)
+        # The guard registration is released inside ``_collect_fills``: only
+        # there is it known whether the order actually completed.  An order
+        # that is only partially filled is still resting at the venue and
+        # keeps its slot until it is pulled (see ``sweep_resting_orders``).
         return result
 
     def _publish_fill(self, fill: Fill) -> None:
@@ -203,7 +211,8 @@ class ExecutionEngine:
             except Exception:  # noqa: BLE001 - best effort
                 logger.exception("failed to cancel order %s", client_order_id)
             finally:
-                self.guards.resolve_open(client_order_id)
+                self._resolve_open(client_order_id)
+        self._resting_since.clear()
         return cancelled
 
     # -- internals ---------------------------------------------------------
@@ -356,15 +365,83 @@ class ExecutionEngine:
                     venue="live",
                 )
             ]
-        if ack.status is OrderStatus.LIVE and (
-            not self.wait_for_fills or time.monotonic() >= deadline
-        ):
-            # The order is still resting.  In the synchronous (backtest) mode
-            # there is no queue to wait for, so it is pulled right away.
-            if self.settings.execution.cancel_on_timeout:
-                self.broker.cancel_order(order.client_order_id)
-                self.guards.resolve_open(order.client_order_id)
+        # The status that decides the fate of the guard registration is the
+        # *current* status of the order, not the snapshot that came back with
+        # the ack.  A partially filled order comes back as ``LIVE`` and keeps
+        # resting at the venue - it must keep its slot, otherwise the broker
+        # would hold an order the risk manager no longer knows about.
+        status = state.status if state is not None else ack.status
+        if status is OrderStatus.LIVE:
+            if not self.wait_for_fills or time.monotonic() >= deadline:
+                # The order is still resting.  In the synchronous (backtest)
+                # mode there is no queue to wait for, so it is pulled right
+                # away.  In the live mode the order keeps its slot and the
+                # sweeper pulls it once it has rested longer than the
+                # timeout.
+                if self.settings.execution.cancel_on_timeout:
+                    self.broker.cancel_order(order.client_order_id)
+                self._resolve_open(order.client_order_id)
+        else:
+            # The order is done: filled, cancelled or rejected.  Its slot is
+            # free again.
+            self._resolve_open(order.client_order_id)
         return fills
+
+    def _resolve_open(self, client_order_id: str) -> None:
+        """Release the guard slot of an order that is no longer resting."""
+        self.guards.resolve_open(client_order_id)
+        self._resting_since.pop(client_order_id, None)
+
+    def sweep_resting_orders(self, *, now: float | None = None) -> int:
+        """Pull orders that are still resting and release their guard slots.
+
+        An order that is partially filled stays open at the venue.  Without
+        this sweep such an order occupies one of the ``max_open_orders``
+        slots forever, and a stop-loss order is then blocked by the very
+        orders it is supposed to replace.
+
+        Returns the number of orders the venue confirmed as cancelled.
+        """
+        if not self.settings.execution.cancel_on_timeout:
+            # The operator asked for resting orders to be kept - the slot
+            # stays occupied on purpose.
+            return 0
+        now = time.monotonic() if now is None else now
+        timeout = float(self.settings.execution.order_timeout_s)
+        swept = 0
+        for client_order_id, submitted in list(self._resting_since.items()):
+            if now - submitted < timeout:
+                continue
+            state: OrderState | None = None
+            try:
+                state = self.broker.get_state(client_order_id)
+            except Exception:  # noqa: BLE001 - the sweep must never raise
+                logger.exception("could not read the state of %s", client_order_id)
+            if state is not None and state.status is not OrderStatus.LIVE:
+                # The venue already finished the order (filled or cancelled).
+                self._resolve_open(client_order_id)
+                continue
+            cancelled = False
+            try:
+                cancelled = self.broker.cancel_order(client_order_id)
+            except Exception:  # noqa: BLE001 - the sweep must never raise
+                logger.exception("failed to cancel the stale order %s", client_order_id)
+            self._resolve_open(client_order_id)
+            if cancelled:
+                swept += 1
+                logger.info(
+                    "cancelled the stale resting order %s after %.0fs",
+                    client_order_id,
+                    now - submitted,
+                )
+            else:
+                logger.info(
+                    "released the stale resting order %s after %.0fs (the cancel was "
+                    "not confirmed by the venue)",
+                    client_order_id,
+                    now - submitted,
+                )
+        return swept
 
 
 __all__ = ["ExecutionEngine", "ExecutionResult"]

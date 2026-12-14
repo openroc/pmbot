@@ -80,7 +80,8 @@ Useful lines:
 | `ALERT error_rate: ...` | the error monitor raised an alert (carries the cumulative count and the duration of the problem) |
 | `KILL SWITCH engaged: ...` | trading has been halted automatically |
 | `stop-loss executed for <token>` | a defensive stop flattened a position |
-| `heartbeat: N iteration(s), books X/Y (fresh F, quiet Q, quiet polls P), …` | progress line, printed at least every `monitoring.heartbeat_interval_s` (default 30 s) |
+| `heartbeat: N iteration(s), books X/Y (fresh F, quiet Q, quiet polls P), …` | progress line, printed at least every `monitoring.heartbeat_interval_s` (default 30 s). It carries `open orders` — the number of orders that are still resting at the venue |
+| `cancelled the stale resting order <id> after Ns` | an order that was not filled completely was pulled after `execution.order_timeout_s`; its slot in `max_open_orders` is free again |
 | `market quiet: N of M book(s) unchanged for more than Xs` | the feed is alive but the market did not move — informational, not an error |
 | `still failing: N '<kind>' error(s) in total over Xs` | a failure that already raised an alert is still going on (reported every 50 suppressed errors) |
 | `no order book for token …` | this token's market has ended (logged once per token) |
@@ -194,6 +195,14 @@ For a running bot, watch the `AppStatus` JSON printed at the end of a session:
 usually `max_total_exposure` or `max_position_per_market`. `last_error` should
 stay empty in a healthy run.
 
+`open_orders` counts the orders that are still resting at the venue. It should
+stay at 0 in a paper session: the paper venue fills synchronously and the
+remainder of a partially filled order is pulled at once. In a live session a
+value of 1–2 is normal while a limit order waits; a value that sits at
+`risk.max_open_orders` means the bot has no free slot left — the orders are
+pulled automatically after `execution.order_timeout_s`, and the log then shows
+`cancelled the stale resting order …`.
+
 ---
 
 ## 8. Data files
@@ -266,6 +275,16 @@ Recovery:
 * The duplicate window (`execution.duplicate_window_s`, 60 s) suppresses
   identical orders. If the strategy legitimately wants to re-enter the same
   price and size within a minute, lower the window or vary the size.
+
+**Everything is blocked by `max_open_orders`**
+* The cap counts the orders that are still resting at the venue. Check
+  `open_orders` in the heartbeat: the orders are pulled automatically after
+  `execution.order_timeout_s` (the log shows `cancelled the stale resting
+  order …`). If `open_orders` stays at the cap, the cancel was not confirmed
+  by the exchange — check the log for `released the stale resting order … (the
+  cancel was not confirmed by the venue)` and the connectivity to the CLOB.
+* A **stop-loss** is never blocked by this cap (a reduce-only order is exempt);
+  a blocked stop-loss is therefore a bug report, not a configuration issue.
 
 ---
 

@@ -50,6 +50,7 @@ loop:
       fresh  = received locally within max_staleness_s → may be marked / stopped out
       quiet  = content unchanged for more than max_staleness_s → information only, still tradable
       broken = not received for more than max_book_age_s  → not traded on at all
+  engine.sweep_resting_orders()  pull orders that rested longer than order_timeout_s
   for each token:
       signal = strategy.on_book(context)
       if signal.is_actionable:
@@ -85,6 +86,8 @@ Signal(action, token_id, price, size_weight)
   │      kill_switch → max_open_orders → duplicate_order →
   │      price_out_of_range → price_tick → max_price_deviation →
   │      min_order_size → max_order_size
+  │      (a reduce-only order is exempt from max_open_orders and from the
+  │       size bounds - a stop-loss must never be blocked)
   │
   ├─ 3. risk.evaluate(...)
   │      max_daily_loss → max_drawdown → max_total_exposure →
@@ -95,7 +98,11 @@ Signal(action, token_id, price, size_weight)
   ├─ 4. submit with retries (transient errors only, auth errors fail fast)
   │      failure → monitor.record_error + kill switch after N consecutive
   │
-  └─ 5. collect fills → risk.apply_fill (avg-cost accounting) → portfolio
+  ├─ 5. collect fills → risk.apply_fill (avg-cost accounting) → portfolio
+  │      the guard slot is released as soon as the order is no longer
+  │      resting (filled, cancelled, rejected)
+  └─ 6. a partially filled order keeps its slot until the sweeper pulls it
+         (execution.order_timeout_s) - the slot is never released silently
 ```
 
 Every rejection returns an `ExecutionResult` with `ok=False` and the blocking
@@ -185,8 +192,9 @@ system has to change.
   equity, drawdown).
 * `GuardSet` — per-order hygiene: kill switch, open-order cap, duplicate
   suppression window, price range, tick multiple, price band, size bounds, and
-  the idempotency key. A reduce-only order is exempt from both size bounds, so
-  a position can always be flattened.
+  the idempotency key. A reduce-only order is exempt from the size bounds *and*
+  from the open-order cap, so a position can always be flattened — a bot that
+  may not close would hold a losing position.
 
 ### `execution/`
 
@@ -200,7 +208,12 @@ system has to change.
   internal `Order` into a signed order, submits it, polls the order state and
   maps the exchange payload back into `OrderAck`/`Fill`.
 * `engine.py` — the safety chain described above. It is the only component that
-  calls a broker.
+  calls a broker. It also owns the life cycle of a *resting* order: a partially
+  filled order stays open at the venue and keeps its guard slot until
+  `sweep_resting_orders()` pulls it (after `execution.order_timeout_s`). The
+  paper venue fills synchronously and is therefore driven with
+  `wait_for_fills=False` — the remainder is pulled at once instead of blocking
+  the trading loop.
 
 ### `simulation/`
 

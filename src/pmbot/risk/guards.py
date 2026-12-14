@@ -145,7 +145,12 @@ class GuardSet:
         if order.size > self.config.max_size:
             raise RiskViolation("max_order_size", f"size {order.size} above {self.config.max_size}")
 
-    def check_open_orders(self) -> None:
+    def check_open_orders(self, order: Order | None = None) -> None:
+        # A reduce-only order flattens a position, so it must never be blocked
+        # by the open-order cap: a bot that is not allowed to close would hold
+        # a losing position and could not stop the loss.
+        if order is not None and order.reduce_only:
+            return
         if len(self._open_orders) >= self.config.max_open_orders:
             raise RiskViolation(
                 "max_open_orders",
@@ -156,7 +161,7 @@ class GuardSet:
         """Run every guard; raises :class:`RiskViolation` on the first failure."""
         try:
             self.check_kill_switch()
-            self.check_open_orders()
+            self.check_open_orders(order)
             self.check_duplicate(order)
             self.check_price_bounds(order, reference_price)
             self.check_size(order)

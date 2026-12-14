@@ -424,7 +424,7 @@ position after: 3.5        <-- 永久无法平掉
 
 ## 9. 修复记录（High + Medium）
 
-本节记录针对第 3–5 节所列 **3 个 High（H1–H3）与 8 个 Medium（M1–M8）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在 `tests/test_regressions.py`（新增 18 条）。**13 个 Low 项（L1–L13）已在 9.6 节修复**。
+本节记录针对第 3–5 节所列 **3 个 High（H1–H3）与 8 个 Medium（M1–M8）** 的修复。每条缺陷至少配一条"修复前失败、修复后通过"的回归测试，全部集中在 `tests/test_regressions.py`（新增 18 条）。**13 个 Low 项（L1–L13）已在 9.6 节修复**；**运行期发现的挂单槽位泄漏缺陷在 9.7 节修复**。
 
 验证方式：`git stash push -- src` 暂时回退源码改动运行新测试 → 18 条中 **16 条失败**（另 2 条为守护栏用例，前后均通过）→ `git stash pop` 恢复后 **18/18 通过**；全量套件 **128 passed**（110 原有 + 18 新增）。
 
@@ -649,5 +649,58 @@ position after: 3.5        <-- 永久无法平掉
 
 ---
 
+### 9.7 修复记录：运行期缺陷 —— 部分成交挂单永久占用 `max_open_orders`
+
+本节记录 **2026-12-14 18:02 启动的 paper 运行** 暴露的一个运行期缺陷。它不在第 5 节的静态审查清单里，而是从真实运行日志中发现的，因此单列一节。
+
+#### 现象（来自 `logs/pmbot.log` 的最后一段运行）
+
+| 观测 | 数值 |
+| --- | --- |
+| 进程 | PID 48244，18:02:53 启动，23:31 仍在运行 |
+| 成交 | 仅 **2 笔**（18:50:58）；`fills` 表 10 行，全部集中在 18:50:58–18:51:08 |
+| 8 笔半成交 | `20 of 207.58`、`20 of 187.58`、`20 of 167.58`、`20 of 147.58`（两个 token 各 4 笔） |
+| 被拒 | `blocked` 8 630 次，**100% 是 `max_open_orders`**；`orders submitted` 停在 10 |
+| 止损失效 | `stop-loss not executed (max_open_orders)` 自 **20:01:27** 起持续到 23:31，累计 **3 906 次**——止损被挡了 **3.5 小时** |
+| 账户 | equity 1 000.00 → **987.44**，`positions 2`（两个仓位都在，但平不掉） |
+
+#### 根因链
+
+1. 8 笔入场单只成交了 20 股：纸面撮合只吃限价内的档位，**盘口深度不够**，剩余部分挂上去了（`execution/paper.py` 的 `_simulate_fill`）。
+2. 部分成交的 ack 状态是 `LIVE` 而不是 `MATCHED`（`paper.py:111`）。
+3. `engine.execute()` 只在 `ack.status is MATCHED` 时才 `guards.resolve_open(...)`——**这 8 张单永远留在 `guards._open_orders` 里**。
+4. 超时撤单分支要求 `ack.status is LIVE` **且**（`not wait_for_fills` 或已过 deadline）。paper 应用默认 `wait_for_fills=True`，而 `_collect_fills` 的等待循环因为"已经有部分成交"立即退出、deadline 未到——**不撤单**。
+5. `PaperBroker` 只在提交那一刻撮合一次，之后不再撮合——**挂单永远不会变成 MATCHED，也不会过期**。
+6. `max_open_orders = 8` 被占满 → 此后所有新单（含止损）被 `GuardSet.check_open_orders` 拒绝。
+
+结论：**止损不是被策略或行情挡住的，是被自己的挂单上限挡住的。** 这类故障静默且致命：心跳仍然照常打印，`orders submitted` 还停在 10，唯一的线索是被拒次数在涨。
+
+#### 修复
+
+| # | 处置 | 主要改动位置 |
+| --- | --- | --- |
+| **R1** | **guard 登记按"订单是否仍在挂单"释放**，不再看 ack 快照：订单进入终态（MATCHED / CANCELED / REJECTED）即释放槽位；仍在挂单则**保留**槽位（否则交易所会持有一笔风控已不知情的订单） | `execution/engine.py` |
+| **R2** | **新增挂单清扫器** `engine.sweep_resting_orders()`：挂单超过 `execution.order_timeout_s`（默认 30 s）即撤单并释放槽位；清扫前先读一次交易所状态，交易所已判终态的订单直接释放、不发撤单。应用每轮迭代调用一次 | `execution/engine.py`、`app.py` |
+| **R3** | **纸面 venue 用 `wait_for_fills=False`**：纸面撮合是同步的，没有队列可等，剩余部分立刻撤掉，既不阻塞交易循环也不会囤积槽位。实盘仍为 `wait_for_fills=True` | `app.py` |
+| **R4** | **reduce-only 订单豁免 `max_open_orders`**：止损属于平仓，一个"不许平仓"的机器人只能抱着亏损仓位不放。与既有的"reduce-only 豁免 size 上下限"同一原则 | `risk/guards.py` |
+| **R5** | **可观测性**：心跳新增 `open orders` 字段（`AppStatus.open_orders` 本已存在但从未出现在心跳里——这正是本次故障难以发现的原因） | `app.py` |
+
+#### 回归测试
+
+新增 `tests/test_resting_orders.py`（**13 条**，测试名含 R 编号）：半成交不得永久占用槽位、清扫器按时/超时/晚成交/交易所故障四种路径、reduce-only 豁免、八笔半成交后不再阻塞（复刻本次故障）、纸面应用不留挂单。
+
+**验证**：`scripts/verify.py` 退出码 0，**228 passed / 0 failed / 0 errors / 0 skipped**（215 原有 + 13 新增）；四个仿真场景的指标与修复前**逐项一致**（回测走 `wait_for_fills=False` 路径，行为不变）。
+
+#### 修复后仍然存在的边界
+
+- **清扫依赖 `cancel_on_timeout: true`**：显式关掉它意味着"挂单可以一直留着"，槽位也会一直被占——此时 `max_open_orders` 迟早会打满，属于操作者的显式选择。
+- **实盘撤单依赖交易所确认**：撤单未被确认时日志写 `released the stale resting order … (the cancel was not confirmed by the venue)`，槽位仍然释放（否则又是一次静默僵死），但交易所侧可能仍有该挂单。
+- **清扫周期是轮询式的**：挂单最多存活 `order_timeout_s + 一次轮询间隔`。
+- **本次故障发生在 paper 模式**：实盘路径的同类问题（挂单长期不成交）由 R2 覆盖，但未经真实交易所联调验证（本机无出网权限）。
+- **实盘下"零成交"仍会阻塞交易循环**：`wait_for_fills=True` 时，引擎会同步等待最多 `order_timeout_s`（默认 30 s）才放弃一笔完全没成交的订单，这会推迟同循环里的止损检查。该行为是既有设计，本次未改动；纸面模式因 R3 已不再有该阻塞。
+- **已运行的 PID 48244 未被本次修复影响**：修复只对新启动的进程生效，旧进程仍持有 8 张挂单，需重启。
+
+---
+
 *报告生成于 commit `861b17f`（tag `v1.0.0`）。审查为只读操作，未修改任何被审查源文件。*
-*第 9 节（修复记录）随修复提交一并追加。*
+*第 9 节（修复记录）随修复提交一并追加；9.7 节追加于运行期故障修复。*
