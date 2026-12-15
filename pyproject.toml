@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pmbot"
-version = "1.0.0"
+version = "1.0.1"
 description = "Automated trading system for Polymarket with risk management, simulation and paper trading"
 readme = "README.md"
 requires-python = ">=3.10"
