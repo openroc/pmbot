@@ -702,5 +702,55 @@ position after: 3.5        <-- 永久无法平掉
 
 ---
 
+### 9.8 修复记录：平仓单被 `max_price_deviation` 挡下（只能进、不能出）
+
+本节记录 **2026-12-15 10:10 启动的 paper 运行**（换用活跃 token 后的第一次真实开仓）暴露的缺陷。它与 9.7 节同源：**一个"不许平仓"的护栏，把止损和止盈一起挡在了门外。**
+
+#### 现象（来自 `logs/pmbot.log`）
+
+| 观测 | 数值 |
+| --- | --- |
+| 启动 | 10:10:47，6 个 token，开局 `equity 1000.00` |
+| 开仓 | 10:11:38 `executed: SELL` / `executed: BUY`，`orders submitted 2`，`positions 2` |
+| 平仓 | 10:11:52 起 **每一轮迭代都重试平仓，全部被拒** |
+| 被拒原因 | `max_price_deviation`：`price 0.010 deviates 71.43% from reference 0.035 (limit 5.00%)`；偏差区间 26 %–71 %，持续上涨 |
+| 账户 | `equity 1000.00 → 997.50 → 991.39`，`positions 2`（仓位在，平不掉） |
+
+#### 根因链
+
+1. 平仓单（`Action.CLOSE` → `reduce_only=True`）的价格取**对手价**：`engine._close_price()` 对多头用 bid、对空头用 ask——用中间价会把单挂在价差里，永远不成交（`execution/engine.py:228-232`）。
+2. 护栏的参照价却是**中间价**：`engine.execute()` 在 `reference_price is None` 时取 `book.mid`（`execution/engine.py:108-110`）。
+3. `GuardSet.check_price_bounds()` 对**所有**订单一律比较 `|price - reference| / reference > max_price_deviation`（`risk/guards.py:126-133`）。
+4. 在**便宜的 token** 上，中间价与对手价的**相对**差距天然很大：mid 0.035 / bid 0.010 → 偏差 71 %，远超 5 % 的上限；即便价差只有 0.01，mid 0.035 时偏差也有 14 %。
+5. 结论：**止损和止盈在低价 token 上 100 % 被挡**——bot 可以开仓，却没有任何合法路径把仓位平掉。与 9.7 节的 `max_open_orders` 一样，这是一条"只挡平仓"的护栏。
+
+#### 修复
+
+| # | 处置 | 主要改动位置 |
+| --- | --- | --- |
+| **G1** | **reduce-only 平仓单豁免 `max_price_deviation`**：该带宽的意义是拦截**入场**时的手滑报价，不是把已经持有的仓位锁死。平仓单仍受 `0 < price < 1` 与 tick 检查约束 | `risk/guards.py` |
+
+这与 9.7 节 R4（reduce-only 豁免 `max_open_orders`）是同一条原则：**风控可以有闸门，但闸门不能挡在逃生通道上。**
+
+#### 顺带查清的一件事：paper 进程的"静默死亡"
+
+上一轮记录的三次"启动后无 traceback、无 shutdown 日志地消失"，**不是崩溃**：`pmbot paper` 的 `--duration` 默认值是 **300 秒**（`cli.py:292`），跑满预算后**正常退出**——退出码 0、stdout 打印最终 JSON 状态、且因为没有挂单所以 `shutdown()` 一行日志都不写。第一次运行的 stdout 里就留着证据：`"uptime_s": 303.38`。
+
+已改为显式传 `--duration 86400`，并用一个看门狗脚本负责拉起（连续 3 次在 60 s 内退出则放弃，避免崩溃循环）。相关口径写进了 `docs/OPERATIONS.md` 第 2 节与第 9 节。
+
+#### 回归测试
+
+新增 **5 条**：`tests/test_guards.py` 4 条（reduce-only 豁免偏差带；入场单仍被偏差带拦；reduce-only 仍受价格区间约束；reduce-only 仍受 tick 约束）+ `tests/test_engine.py` 1 条（低价宽价差盘口上的平仓单必须以对手价送达 broker）。
+
+**验证**：`pytest` **233 passed**（228 原有 + 5 新增），`scripts/verify.py` 退出码 0。
+
+#### 修复后仍然存在的边界
+
+- **组合级上限仍然会挡平仓**：`RiskManager.check_limits()`（日内亏损上限、回撤上限、总敞口、每分钟订单数）不区分 reduce-only，一旦触发这些限额，bot 同样平不了仓。本次未改动——它们是"停止交易"的显式设计，改动属于策略语义变更（见 D1）。
+- **纸面撮合仍会部分成交**：平仓单在深度不足时只能吃掉一部分（`partially filled (57.06 of 250.00)`），剩余部分重挂；这由 9.7 节的清扫器兜底。
+- **本次仍未与真实交易所联调**：本机无出网权限，实盘路径的平仓单只由单元测试覆盖。
+
+---
+
 *报告生成于 commit `861b17f`（tag `v1.0.0`）。审查为只读操作，未修改任何被审查源文件。*
-*第 9 节（修复记录）随修复提交一并追加；9.7 节追加于运行期故障修复。*
+*第 9 节（修复记录）随修复提交一并追加；9.7 节追加于运行期故障修复；9.8 节追加于平仓单被护栏挡下的故障修复。*

@@ -116,3 +116,42 @@ def test_open_order_limit(guards):
     with pytest.raises(RiskViolation) as excinfo:
         guards.validate(make_order(client_order_id="c"))
     assert excinfo.value.rule == "max_open_orders"
+
+
+# -- reduce-only closing orders -------------------------------------------
+# A closing order is priced on the touch of the book.  On a cheap token the
+# touch is far away from the mid in relative terms, so the deviation band
+# would block every stop-loss and take-profit: the bot could open positions it
+# was then forbidden to close.
+
+
+def test_reduce_only_order_is_exempt_from_price_deviation(guards):
+    guards.validate(
+        make_order(price=Decimal("0.01"), reduce_only=True),
+        reference_price=Decimal("0.035"),
+    )
+
+
+def test_entry_order_is_still_blocked_by_price_deviation(guards):
+    with pytest.raises(RiskViolation) as excinfo:
+        guards.validate(make_order(price=Decimal("0.01")), reference_price=Decimal("0.035"))
+    assert excinfo.value.rule == "max_price_deviation"
+
+
+def test_reduce_only_order_still_respects_price_out_of_range(guards):
+    with pytest.raises(RiskViolation) as excinfo:
+        guards.validate(
+            make_order(price=Decimal("1.20"), reduce_only=True),
+            reference_price=Decimal("0.50"),
+        )
+    assert excinfo.value.rule == "price_out_of_range"
+
+
+def test_reduce_only_order_still_respects_tick_size(guards):
+    guards.set_tick_size("TOK", Decimal("0.1"))
+    with pytest.raises(RiskViolation) as excinfo:
+        guards.validate(
+            make_order(price=Decimal("0.53"), reduce_only=True),
+            reference_price=Decimal("0.50"),
+        )
+    assert excinfo.value.rule == "price_tick"

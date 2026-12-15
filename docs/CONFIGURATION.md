@@ -170,7 +170,7 @@ All of these are validated on load; a value outside the allowed range raises
 | `max_orders_per_minute` | int | `10` | order-rate limit. Must be > 0 |
 | `max_orders_per_day` | int | `2000` | daily order-count limit |
 | `max_open_orders` | int | `8` | maximum simultaneously resting orders. A **reduce-only** order (a stop-loss) is exempt: a bot that is not allowed to close would hold a losing position |
-| `max_price_deviation` | float | `0.05` | maximum distance between the order price and the reference price; also the stop distance used by the sizing model. In (0, 1] |
+| `max_price_deviation` | float | `0.05` | maximum distance between the order price and the reference price; also the stop distance used by the sizing model. In (0, 1]. A **reduce-only** order (a stop-loss, a take-profit) is exempt: it is priced on the touch of the book, and on a cheap token the touch is far from the mid in relative terms — the band would block every exit |
 | `min_order_size` | float | `5.0` | minimum order size in shares. Must be > 0 |
 | `max_order_size` | float | `500.0` | maximum order size in shares. Must be ≥ `min_order_size` |
 | `stop_loss_pct` | float | `0.03` | flatten a position when the price moved this fraction **against the entry price**. In (0, 1] |

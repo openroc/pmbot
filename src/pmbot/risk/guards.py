@@ -6,7 +6,8 @@ These checks run on *every* order, immediately before it reaches a broker:
 * **duplicate suppression** - the same order (token/side/price/size) cannot be
   sent twice inside ``duplicate_window_s``,
 * **price bounds** - ``0 < price < 1`` and the price must sit within
-  ``max_price_deviation`` of the reference price,
+  ``max_price_deviation`` of the reference price (a reduce-only closing order
+  is exempt from the deviation band - it is priced on the touch),
 * **tick rounding** - prices are rounded to the market tick size,
 * **size bounds** - minimum and maximum order size,
 * **idempotency** - every order gets a stable ``client_order_id`` that is
@@ -123,6 +124,17 @@ class GuardSet:
                 "price_tick",
                 f"price {order.price} is not a multiple of the tick size {tick}",
             )
+        if order.reduce_only:
+            # A closing order is priced on the *touch* of the book, because the
+            # mid would rest inside the spread and never fill.  On a cheap
+            # token the touch is far from the mid in relative terms: a bid of
+            # 0.010 against a mid of 0.035 is a 71 % deviation, so the band
+            # would block every stop-loss and every take-profit - the bot would
+            # open positions it is then forbidden to close.  The band exists to
+            # catch a fat-finger *entry* price, not to trap a position, so
+            # reduce-only orders skip it.  The absolute bounds (0 < price < 1)
+            # and the tick check above still apply to them.
+            return
         if reference_price is not None and reference_price > 0:
             deviation = abs(order.price - reference_price) / reference_price
             if deviation > self.config.max_price_deviation:

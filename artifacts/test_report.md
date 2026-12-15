@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-14T16:33:13+00:00`
+- Generated: `2026-12-15T02:16:26+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,12 +10,12 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 228 |
-| passed | 228 |
+| tests collected | 233 |
+| passed | 233 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 8.241 s |
+| duration | 8.699 s |
 
 ### Test files
 
@@ -25,8 +25,8 @@
 | `tests/test_cli.py` | 4/4 passed | |
 | `tests/test_clob_client.py` | 6/6 passed | |
 | `tests/test_config.py` | 9/9 passed | |
-| `tests/test_engine.py` | 9/9 passed | |
-| `tests/test_guards.py` | 11/11 passed | |
+| `tests/test_engine.py` | 10/10 passed | |
+| `tests/test_guards.py` | 15/15 passed | |
 | `tests/test_http.py` | 9/9 passed | |
 | `tests/test_live_path.py` | 6/6 passed | |
 | `tests/test_low_regressions.py` | 30/30 passed | |
@@ -46,7 +46,7 @@ No failing tests.
 | scenario | seed | steps | reject rate | fill ratio | trades | return | max DD | Sharpe | risk blocks | exit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | calm | 42 | 400 | 0.0 | 1.0 | 27 | 1.75% | 1.30% | 0.877 | 80 | 0 |
-| volatile | 13 | 400 | 0.0 | 1.0 | 9 | -1.56% | 3.72% | -0.252 | 2 | 0 |
+| volatile | 13 | 400 | 0.0 | 1.0 | 11 | -3.44% | 4.46% | -0.802 | 2 | 0 |
 | illiquid | 7 | 400 | 0.0 | 1.0 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 | stressed | 99 | 400 | 0.25 | 0.6 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 
@@ -54,7 +54,7 @@ No failing tests.
 
 ## Determinism check
 
-- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `80ff39d75b5833aa`).
+- Two consecutive runs of the same seeded simulation produced identical output (sha256[:16] = `d390f7bef610cc93`).
 
 ## Environment constraints
 

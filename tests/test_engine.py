@@ -174,3 +174,24 @@ def test_close_action_flattens_position(settings):
     result = engine.execute(close_signal, book=make_book())
     assert result.ok
     assert broker.calls[-1].side is Side.SELL
+
+
+def test_close_order_survives_a_cheap_wide_book(settings):
+    """A stop-loss on a cheap token must reach the broker.
+
+    A closing order is priced on the touch (bid 0.010) while the guard
+    compares against the mid (0.035) - a 71 % deviation, far over the 5 %
+    band.  The band must not stop the bot from flattening a position, so the
+    closing order has to be sent at the touch price.
+    """
+    broker = FlakyBroker(failures=0)
+    portfolio = Portfolio(cash=Decimal("1000"))
+    portfolio.position("TOK").size = Decimal("100")
+    portfolio.position("TOK").avg_price = Decimal("0.035")
+    engine = build_engine(broker, settings, portfolio)
+    book = make_book(bid="0.01", ask="0.06")
+    close_signal = Signal(action=Action.CLOSE, token_id="TOK", price=Decimal("0.035"))
+    result = engine.execute(close_signal, book=book)
+    assert result.ok, result.reason
+    assert broker.calls[-1].price == Decimal("0.01")
+    assert broker.calls[-1].reduce_only is True

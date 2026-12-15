@@ -92,7 +92,7 @@ position is closed — they reset when the trading day rolls over (local date).
 | `duplicate_order` | an identical order (token, side, price, size — SHA-256 fingerprint) was sent within `execution.duplicate_window_s` |
 | `price_out_of_range` | price ≤ 0 or ≥ 1 |
 | `price_tick` | price is not a multiple of the token's tick size |
-| `max_price_deviation` | the price deviates from the reference (book mid) by more than `risk.max_price_deviation` |
+| `max_price_deviation` | the price deviates from the reference (book mid) by more than `risk.max_price_deviation`. A reduce-only closing order is exempt — it is priced on the touch, and on a cheap token the touch is far from the mid in relative terms |
 | `min_order_size` | size < `risk.min_order_size` |
 | `max_order_size` | size > `risk.max_order_size` |
 
@@ -164,7 +164,7 @@ Four independent mechanisms:
 | wide spread | `strategy.max_spread` — no signal is produced |
 | thin book | `strategy.min_depth` — no signal is produced |
 | sudden liquidity loss | `risk.max_book_participation` caps the size; the minimum order size keeps dust orders out |
-| price gaps | `risk.max_price_deviation` rejects orders far from the reference price |
+| price gaps | `risk.max_price_deviation` rejects entry orders far from the reference price (a closing order is exempt) |
 | API outage / 5xx storm | circuit breaker in `ResilientSession` stops hammering the endpoint; the breaker resets after `network.circuit_reset_s` |
 | rate limiting (429) | token-bucket limiter + `Retry-After` backoff; `RateLimitError` after the retries are exhausted |
 | exchange rejects the order | recorded as `order_rejected`, counted, and reported; the order is not silently retried as a new order |

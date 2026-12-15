@@ -86,8 +86,9 @@ Signal(action, token_id, price, size_weight)
   │      kill_switch → max_open_orders → duplicate_order →
   │      price_out_of_range → price_tick → max_price_deviation →
   │      min_order_size → max_order_size
-  │      (a reduce-only order is exempt from max_open_orders and from the
-  │       size bounds - a stop-loss must never be blocked)
+  │      (a reduce-only order is exempt from max_open_orders, from
+  │       max_price_deviation and from the size bounds - a stop-loss
+  │       must never be blocked)
   │
   ├─ 3. risk.evaluate(...)
   │      max_daily_loss → max_drawdown → max_total_exposure →

@@ -19,7 +19,7 @@ The suite is offline: no test touches the network. Every HTTP interaction is
 mocked at the transport level, and the live-exchange code path is exercised
 through a stubbed `py-clob-client`.
 
-**Current status: 228 tests, 228 passed, 0 failed, 0 errors, 0 skipped.**
+**Current status: 233 tests, 233 passed, 0 failed, 0 errors, 0 skipped.**
 
 ---
 

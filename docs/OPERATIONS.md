@@ -34,6 +34,14 @@ pmbot live --yes --duration 3600
 `pmbot live` without `--yes` prints a warning and exits with code **3**. There is
 no configuration flag that bypasses it.
 
+> **`pmbot paper` stops after five minutes.** `--duration` defaults to `300`
+> seconds, so a bare `pmbot paper` runs one 300-second session and then exits
+> **normally** — exit code 0, a final JSON status on stdout, and no "shutdown"
+> line in the log, because nothing crashed. That is the most common reason a
+> paper session "dies" on its own. For a session that keeps running, pass an
+> explicit duration (`pmbot paper --duration 86400`) or bound it with
+> `--iterations`.
+
 Stop a running bot with **Ctrl+C**. The shutdown path cancels resting orders,
 closes the recorder and closes the HTTP session.
 
@@ -217,6 +225,21 @@ pulled automatically after `execution.order_timeout_s`, and the log then shows
 
 ## 9. Recovery procedures
 
+**The process disappears after a few minutes (no traceback, no shutdown line)**
+
+This is almost never a crash. `pmbot paper` has a `--duration` default of
+**300 seconds**; when the budget is used up the loop ends, the shutdown path
+runs (nothing is logged when there is no resting order to cancel) and the
+process exits with code **0**. The proof is the final JSON status on stdout,
+which carries `uptime_s` ≈ 300.
+
+1. Check stdout for that JSON block. If `uptime_s` is just under the duration
+   you expected, the run simply finished.
+2. Restart with an explicit budget: `pmbot paper --duration 86400`.
+3. If the process dies *before* the budget, look for a watchdog: a launcher
+   that restarts the bot should log `pmbot exited code=… after …s` and the
+   reason should be in `logs/pmbot_stderr.log`.
+
 **The bot looks frozen (no log output after the start-up line)**
 
 A long paper session that prints nothing after
@@ -267,9 +290,11 @@ Recovery:
 
 **A position is stuck**
 * Check `positions` in the status output. A stuck position means the exit order
-  was rejected — look for the rule name in the log. Note that `max_position_per_market`
-  and `max_total_exposure` never block a *closing* trade, so a stuck position is
-  more likely an exchange rejection or a size-below-`min_order_size` issue.
+  was rejected — look for the rule name in the log. Note that `max_position_per_market`,
+  `max_total_exposure`, `max_open_orders` and `max_price_deviation` never block
+  a *closing* trade (a reduce-only order is exempt from all of them), so a stuck
+  position is more likely an exchange rejection or a size-below-`min_order_size`
+  issue.
 
 **Everything is blocked by `duplicate_order`**
 * The duplicate window (`execution.duplicate_window_s`, 60 s) suppresses
@@ -285,6 +310,17 @@ Recovery:
   cancel was not confirmed by the venue)` and the connectivity to the CLOB.
 * A **stop-loss** is never blocked by this cap (a reduce-only order is exempt);
   a blocked stop-loss is therefore a bug report, not a configuration issue.
+
+**The stop-loss is blocked by `max_price_deviation`**
+
+* This used to happen and was a bug, not a configuration issue: a closing
+  order is priced on the **touch** of the book (a bid of 0.010 against a mid
+  of 0.035 is a 71 % deviation), while the band was compared against the
+  **mid**. On a cheap token every stop-loss and every take-profit was blocked,
+  so the bot could open positions it was then forbidden to close.
+* A reduce-only order is exempt from `max_price_deviation` now. If you still
+  see `stop-loss not executed (max_price_deviation)`, the running binary is
+  older than the fix — restart it.
 
 ---
 
