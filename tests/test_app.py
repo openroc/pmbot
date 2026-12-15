@@ -7,7 +7,8 @@ from decimal import Decimal
 import pytest
 
 from pmbot.app import TradingApp, build_app
-from pmbot.models import OrderBook
+from pmbot.execution.broker import Broker, OrderAck, OrderState
+from pmbot.models import Order, OrderStatus, OrderBook
 
 from .conftest import make_book
 
@@ -69,3 +70,82 @@ def test_shutdown_cancels_open_orders(settings):
     app = TradingApp(settings, client=FakeClient([make_book("TOK")]))
     app.shutdown()
     assert app.guards.open_orders == {}
+
+
+# -- a residual that is too small to be closed ------------------------------
+# A partial fill can leave a few thousandths of a share behind.  The venue
+# will not accept an order that small, so the position can never be traded
+# away: the bot must say so once instead of retrying every poll and filling
+# the log with "nothing_to_close".
+
+
+class RecordingBroker(Broker):
+    """Broker that records every order instead of sending it."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        self.calls: list[Order] = []
+
+    def place_order(self, order: Order) -> OrderAck:
+        self.calls.append(order)
+        return OrderAck(
+            client_order_id=order.client_order_id,
+            exchange_order_id="EX-1",
+            status=OrderStatus.MATCHED,
+            filled_size=order.size,
+            avg_price=order.price,
+            accepted=True,
+            error="",
+        )
+
+    def cancel_order(self, client_order_id: str) -> bool:
+        return True
+
+    def get_state(self, client_order_id: str) -> OrderState | None:
+        return None
+
+
+class StubCollector:
+    """Minimal collector double: the strategy only asks for the history."""
+
+    def history(self, token_id: str):
+        return []
+
+    def change_age_seconds(self, token_id: str):
+        return 0.0
+
+
+def test_dust_position_is_reported_once_and_never_retried(settings, caplog):
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.risk.min_order_size = 5.0
+    broker = RecordingBroker()
+    app = TradingApp(settings, broker=broker)
+    app.collector = StubCollector()
+    book = make_book("TOK", bid="0.01", ask="0.03")
+    app._last_received = {"TOK": book}
+    position = app.risk.portfolio.position("TOK")
+    position.size = Decimal("0.0063")
+    position.avg_price = Decimal("0.30")
+
+    with caplog.at_level("WARNING"):
+        app.step()
+        app.step()
+
+    assert broker.calls == []
+    assert "TOK" in app._warned_uncloseable
+    assert caplog.text.count("too small to close") == 1
+
+
+def test_a_closeable_position_is_not_treated_as_dust(settings):
+    settings.mode = "paper"
+    settings.token_ids = ["TOK"]
+    settings.risk.min_order_size = 5.0
+    app = TradingApp(settings, broker=RecordingBroker())
+    position = app.risk.portfolio.position("TOK")
+    position.size = Decimal("12")
+    assert app._is_closeable("TOK") is True
+    position.size = Decimal("4.99")
+    assert app._is_closeable("TOK") is False
+    assert app._is_closeable("OTHER") is False

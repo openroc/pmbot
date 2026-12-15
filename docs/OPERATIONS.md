@@ -295,6 +295,10 @@ Recovery:
   a *closing* trade (a reduce-only order is exempt from all of them), so a stuck
   position is more likely an exchange rejection or a size-below-`min_order_size`
   issue.
+* A residual below `risk.min_order_size` cannot be closed at all — the venue
+  rejects such an order. The bot says so once per token
+  (`position on token … is too small to close …`) and then leaves the dust
+  alone instead of retrying every poll.
 
 **Everything is blocked by `duplicate_order`**
 * The duplicate window (`execution.duplicate_window_s`, 60 s) suppresses

@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-15T02:16:26+00:00`
+- Generated: `2026-12-15T02:24:42+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,18 +10,18 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 233 |
-| passed | 233 |
+| tests collected | 235 |
+| passed | 235 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 8.699 s |
+| duration | 8.26 s |
 
 ### Test files
 
 | test | outcome | duration (s) |
 | --- | --- | --- |
-| `tests/test_app.py` | 4/4 passed | |
+| `tests/test_app.py` | 6/6 passed | |
 | `tests/test_cli.py` | 4/4 passed | |
 | `tests/test_clob_client.py` | 6/6 passed | |
 | `tests/test_config.py` | 9/9 passed | |

@@ -30,7 +30,7 @@ from .models import Fill, OrderBook, Portfolio
 from .monitoring import ErrorMonitor
 from .risk.guards import GuardConfig, GuardSet
 from .risk.manager import RiskManager
-from .strategy.base import Strategy, StrategyContext
+from .strategy.base import Action, Strategy, StrategyContext
 from .strategy.strategies import create_strategy
 
 logger = get_logger("app")
@@ -150,6 +150,9 @@ class TradingApp:
         # a quiet market needs a different rhythm than a busy one.
         self._heartbeat_interval_s = float(settings.monitoring.heartbeat_interval_s) or HEARTBEAT_INTERVAL_S
         self._warned_missing_books: set[str] = set()
+        # Tokens whose residual is too small to be closed at the venue.  The
+        # note is written once per token, not once per poll.
+        self._warned_uncloseable: set[str] = set()
         # Feed health: a failing *poll* is a broken feed, an old book is a
         # quiet market.  The two are counted separately.
         self._poll_failures = 0
@@ -348,6 +351,9 @@ class TradingApp:
             signal = self.strategy.on_book(context)
             if signal is None or not signal.is_actionable:
                 continue
+            if signal.action is Action.CLOSE and not self._is_closeable(signal.token_id):
+                self._note_uncloseable(signal.token_id)
+                continue
             result = self.engine.execute(signal, book=book)
             results.append(result)
             traded.add(signal.token_id)
@@ -366,6 +372,9 @@ class TradingApp:
         }
         for stop_signal in self.risk.stop_loss_signals(marks):
             if stop_signal.token_id in traded:
+                continue
+            if not self._is_closeable(stop_signal.token_id):
+                self._note_uncloseable(stop_signal.token_id)
                 continue
             book = fresh.get(stop_signal.token_id)
             if book is None:
@@ -482,6 +491,37 @@ class TradingApp:
         return self.status()
 
     # -- loop diagnostics ---------------------------------------------------
+    def _is_closeable(self, token_id: str) -> bool:
+        """Can the position on this token be closed at the venue?
+
+        A residual below the venue's minimum order size can never be traded
+        away.  Without this check the bot would retry the close every poll
+        and fill the log with ``nothing_to_close`` for a position worth a
+        fraction of a cent - a partial fill can leave such a dust position
+        behind.
+        """
+        position = self.risk.portfolio.positions.get(token_id)
+        if position is None:
+            return False
+        minimum = Decimal(str(self.settings.risk.min_order_size))
+        return abs(position.size) >= minimum
+
+    def _note_uncloseable(self, token_id: str) -> None:
+        """Report an uncloseable position once, not once per poll."""
+        if token_id in self._warned_uncloseable:
+            return
+        self._warned_uncloseable.add(token_id)
+        position = self.risk.portfolio.positions.get(token_id)
+        size = abs(position.size) if position is not None else Decimal(0)
+        logger.warning(
+            "position on token %s... is too small to close (%.4f shares, the venue "
+            "needs %s) - it is left alone instead of retrying an order that would "
+            "be rejected",
+            token_id[:16],
+            size,
+            self.settings.risk.min_order_size,
+        )
+
     def _check_feed(self, *, streak: int, error: Exception) -> None:
         """Abort the run when the market-data feed keeps failing.
 
