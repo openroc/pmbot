@@ -93,8 +93,11 @@ Signal(action, token_id, price, size_weight)
   ├─ 3. risk.evaluate(...)
   │      max_daily_loss → max_drawdown → max_total_exposure →
   │      max_orders_per_minute → max_orders_per_day → non_positive_size →
-  │      no_equity → min_cash_reserve → max_position_per_market →
-  │      max_total_exposure (projected)
+  │      nothing_to_close → no_equity → min_cash_reserve →
+  │      max_position_per_market → max_total_exposure (projected)
+  │      (a reduce-only order is exempt from every portfolio limit - a
+  │       stop-loss must never be blocked by the very exposure it removes;
+  │       only a positive size and an actual position to reduce survive)
   │
   ├─ 4. submit with retries (transient errors only, auth errors fail fast)
   │      failure → monitor.record_error + kill switch after N consecutive

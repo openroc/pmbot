@@ -309,9 +309,17 @@ class RiskManager:
         return _quantize_size(shares), binding
 
     # -- limit checks -------------------------------------------------------
-    def check_limits(self) -> None:
-        """Raise if a portfolio-level limit is breached."""
+    def check_limits(self, *, reduce_only: bool = False) -> None:
+        """Raise if a portfolio-level limit is breached.
+
+        ``reduce_only`` orders only ever shrink the risk they are measured
+        against, so every portfolio-level limit is skipped for them: a
+        stop-loss must not be blocked by the very exposure it is meant to
+        remove.  Stopping trading altogether remains the kill switch's job.
+        """
         self._roll_day()
+        if reduce_only:
+            return
         if self.daily_loss_fraction > self.config.max_daily_loss:
             raise RiskViolation(
                 "max_daily_loss",
@@ -349,11 +357,21 @@ class RiskManager:
         token_id: str,
         size: Decimal,
         weight: float = 1.0,
+        reduce_only: bool = False,
     ) -> RiskDecision:
-        """Run every portfolio-level check for a proposed order."""
+        """Run every portfolio-level check for a proposed order.
+
+        A *reduce-only* order only ever shrinks the risk it is measured
+        against, so every limit that exists to keep **new** risk in check is
+        skipped for it (see :meth:`check_limits`).  Without this exemption a
+        stop-loss could be refused by the very exposure it is meant to
+        remove, and the bot would be left holding the position it is trying
+        to escape.  Stopping trading altogether remains the kill switch's
+        job.
+        """
         decision = RiskDecision(approved=True, size=size)
         try:
-            self.check_limits()
+            self.check_limits(reduce_only=reduce_only)
         except RiskViolation as exc:
             decision.reject(exc.rule, str(exc), **exc.context)
             self._record_block(decision)
@@ -364,13 +382,28 @@ class RiskManager:
             self._record_block(decision)
             return decision
 
+        position = self.portfolio.positions.get(token_id)
+        reducing = position is not None and (
+            (side is Side.BUY and position.size < 0) or (side is Side.SELL and position.size > 0)
+        )
+        if reduce_only and not reducing:
+            # A reduce-only order that does not reduce anything is either a
+            # mistake or a stale signal.  It must not be waved through on the
+            # strength of the exemption below.
+            decision.reject(
+                "nothing_to_close",
+                f"no open position to close on token {token_id[:12]}",
+            )
+            self._record_block(decision)
+            return decision
+
         equity = self.portfolio.equity
-        if equity <= 0:
+        if equity <= 0 and not reduce_only:
             decision.reject("no_equity", "portfolio equity is not positive")
             self._record_block(decision)
             return decision
 
-        if side is Side.BUY:
+        if side is Side.BUY and not reduce_only:
             reserve = self.portfolio.cash * Decimal(str(self.config.min_cash_reserve))
             spendable = self.portfolio.cash - reserve
             if size * price > spendable:
@@ -382,9 +415,11 @@ class RiskManager:
                 return decision
 
         # Per-market exposure limit, checked symmetrically for both sides: a
-        # short position occupies the same budget as a long one.
+        # short position occupies the same budget as a long one.  A closing
+        # order shrinks the position it is on, so the cap cannot be breached
+        # by it.
         headroom = self.market_headroom(side=side, price=price, token_id=token_id)
-        if size > headroom:
+        if size > headroom and not reduce_only:
             limit = equity * Decimal(str(self.config.max_position_per_market))
             decision.reject(
                 "max_position_per_market",
@@ -399,17 +434,13 @@ class RiskManager:
         # Total exposure limit, computed on the gross (absolute) exposure so
         # that short positions count against the limit just like long ones.
         gross_value = self.gross_market_value
-        position = self.portfolio.positions.get(token_id)
-        reducing = position is not None and (
-            (side is Side.BUY and position.size < 0) or (side is Side.SELL and position.size > 0)
-        )
         if reducing:
             # Closing a position reduces the gross exposure.
             projected_exposure_value = max(ZERO, gross_value - size * price)
         else:
             projected_exposure_value = gross_value + size * price
         exposure_limit = equity * Decimal(str(self.config.max_total_exposure))
-        if projected_exposure_value > exposure_limit:
+        if projected_exposure_value > exposure_limit and not reduce_only:
             decision.reject(
                 "max_total_exposure",
                 f"exposure {projected_exposure_value:.2f} would exceed {exposure_limit:.2f}",

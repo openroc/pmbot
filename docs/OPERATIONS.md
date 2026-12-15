@@ -290,11 +290,15 @@ Recovery:
 
 **A position is stuck**
 * Check `positions` in the status output. A stuck position means the exit order
-  was rejected — look for the rule name in the log. Note that `max_position_per_market`,
-  `max_total_exposure`, `max_open_orders` and `max_price_deviation` never block
-  a *closing* trade (a reduce-only order is exempt from all of them), so a stuck
-  position is more likely an exchange rejection or a size-below-`min_order_size`
-  issue.
+  was rejected — look for the rule name in the log. Note that every portfolio
+  limit (`max_daily_loss`, `max_drawdown`, `max_total_exposure`,
+  `max_position_per_market`, `min_cash_reserve`, `max_orders_per_minute`,
+  `max_orders_per_day`) as well as `max_open_orders` and `max_price_deviation`
+  never block a *closing* trade (a reduce-only order is exempt from all of
+  them), so a stuck position is more likely an exchange rejection or a
+  size-below-`min_order_size` issue.
+* If the log names `nothing_to_close`, the position was already flat when the
+  exit signal was built — the exit was stale, not blocked.
 * A residual below `risk.min_order_size` cannot be closed at all — the venue
   rejects such an order. The bot says so once per token
   (`position on token … is too small to close …`) and then leaves the dust

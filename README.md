@@ -26,7 +26,7 @@ silently resized, and every rejection is logged and counted.
 | Duplicate-order & unintended-trade prevention | `src/pmbot/risk/guards.py` (kill switch, duplicate window, idempotency keys) |
 | Safeguards for unexpected market conditions | stale-data check, spread/depth filters, stop-loss, circuit breaker, kill switch |
 | Reproducible synthetic simulations | `src/pmbot/simulation/` |
-| Independently verifiable test results | `tests/` (110 tests), `scripts/verify.py`, `artifacts/` |
+| Independently verifiable test results | `tests/` (250 tests), `scripts/verify.py`, `artifacts/` |
 | Installation & configuration guide | `docs/INSTALLATION.md`, `docs/CONFIGURATION.md` |
 | Logging & error monitoring | `src/pmbot/logging_setup.py`, `src/pmbot/monitoring.py` |
 
@@ -104,6 +104,8 @@ market data → Strategy.on_book() → Signal
                         │  2. pre-trade guards: kill switch, open orders,
                         │     duplicates, tick, price band, size bounds
                         │  3. portfolio limits: daily loss, drawdown, exposure
+                        │     (a reduce-only closing order is exempt from every
+                        │      limit — a stop-loss must never be blocked)
                         │  4. idempotency key + retry on transient errors only
                         ▼
                             Broker → fills → Portfolio (avg-cost accounting)
@@ -151,7 +153,7 @@ file to edit.
 ## Testing and verification
 
 ```bash
-python -m pytest -q            # 235 tests
+python -m pytest -q            # 250 tests
 python scripts/verify.py       # tests + simulations + determinism check
 ```
 

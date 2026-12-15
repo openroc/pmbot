@@ -162,13 +162,13 @@ All of these are validated on load; a value outside the allowed range raises
 | --- | --- | --- | --- |
 | `bankroll` | float | `1000.0` | starting equity in USDC. Must be > 0 |
 | `risk_per_trade` | float | `0.02` | fraction of equity risked per trade (fixed-fractional sizing). In (0, 1] |
-| `max_position_per_market` | float | `0.25` | maximum position value per market as a fraction of equity. In (0, 1] and ≤ `max_total_exposure` |
-| `max_total_exposure` | float | `0.60` | maximum total position value as a fraction of equity. In (0, 1] |
-| `max_daily_loss` | float | `0.10` | daily loss circuit breaker. In (0, 1] |
-| `max_drawdown` | float | `0.25` | peak-to-trough circuit breaker. In (0, 1] |
-| `min_cash_reserve` | float | `0.10` | fraction of cash that may never be spent. In [0, 1) |
-| `max_orders_per_minute` | int | `10` | order-rate limit. Must be > 0 |
-| `max_orders_per_day` | int | `2000` | daily order-count limit |
+| `max_position_per_market` | float | `0.25` | maximum position value per market as a fraction of equity. In (0, 1] and ≤ `max_total_exposure`. A **reduce-only** order (a stop-loss) is exempt |
+| `max_total_exposure` | float | `0.60` | maximum total position value as a fraction of equity. In (0, 1]. A **reduce-only** order (a stop-loss) is exempt: a bot that is not allowed to close would hold a losing position |
+| `max_daily_loss` | float | `0.10` | daily loss circuit breaker. In (0, 1]. A **reduce-only** order (a stop-loss) is exempt |
+| `max_drawdown` | float | `0.25` | peak-to-trough circuit breaker. In (0, 1]. A **reduce-only** order (a stop-loss) is exempt |
+| `min_cash_reserve` | float | `0.10` | fraction of cash that may never be spent. In [0, 1). A **reduce-only** order that covers a short is exempt — a short that cannot be covered keeps losing |
+| `max_orders_per_minute` | int | `10` | order-rate limit. Must be > 0. A **reduce-only** order (a stop-loss) is exempt |
+| `max_orders_per_day` | int | `2000` | daily order-count limit. A **reduce-only** order (a stop-loss) is exempt |
 | `max_open_orders` | int | `8` | maximum simultaneously resting orders. A **reduce-only** order (a stop-loss) is exempt: a bot that is not allowed to close would hold a losing position |
 | `max_price_deviation` | float | `0.05` | maximum distance between the order price and the reference price; also the stop distance used by the sizing model. In (0, 1]. A **reduce-only** order (a stop-loss, a take-profit) is exempt: it is priced on the touch of the book, and on a cheap token the touch is far from the mid in relative terms — the band would block every exit |
 | `min_order_size` | float | `5.0` | minimum order size in shares. Must be > 0 |

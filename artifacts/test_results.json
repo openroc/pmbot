@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-15T02:24:42+00:00",
+  "generated_at": "2026-12-15T02:45:58+00:00",
   "python": "3.12.12",
   "platform": "Windows 10 (AMD64)",
   "command": "python scripts/verify.py",
   "tests": {
     "exit_code": 0,
-    "duration_s": 8.26,
-    "collected": 235,
-    "passed": 235,
+    "duration_s": 7.985,
+    "collected": 250,
+    "passed": 250,
     "failed": 0,
     "errored": 0,
     "skipped": 0,
@@ -16,70 +16,70 @@
         "nodeid": "tests/test_app.py::test_paper_run_places_orders_and_updates_portfolio",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.1987,
+        "duration_s": 0.2069,
         "message": ""
       },
       {
         "nodeid": "tests/test_app.py::test_app_reports_status",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0044,
+        "duration_s": 0.0045,
         "message": ""
       },
       {
         "nodeid": "tests/test_app.py::test_build_app_configures_logging",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.012,
+        "duration_s": 0.0117,
         "message": ""
       },
       {
         "nodeid": "tests/test_app.py::test_shutdown_cancels_open_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0019,
+        "duration_s": 0.0023,
         "message": ""
       },
       {
         "nodeid": "tests/test_app.py::test_dust_position_is_reported_once_and_never_retried",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0033,
+        "duration_s": 0.0036,
         "message": ""
       },
       {
         "nodeid": "tests/test_app.py::test_a_closeable_position_is_not_treated_as_dust",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0016,
+        "duration_s": 0.0019,
         "message": ""
       },
       {
         "nodeid": "tests/test_cli.py::test_simulate_command_writes_json",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.121,
+        "duration_s": 0.1366,
         "message": ""
       },
       {
         "nodeid": "tests/test_cli.py::test_simulate_is_reproducible",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0982,
+        "duration_s": 0.1088,
         "message": ""
       },
       {
         "nodeid": "tests/test_cli.py::test_doctor_offline_runs",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 2.1744,
+        "duration_s": 2.2223,
         "message": ""
       },
       {
         "nodeid": "tests/test_cli.py::test_live_requires_confirmation",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0297,
+        "duration_s": 0.0299,
         "message": ""
       },
       {
@@ -128,35 +128,35 @@
         "nodeid": "tests/test_config.py::test_defaults_are_valid",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0002,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_load_yaml_roundtrip",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0046,
+        "duration_s": 0.0048,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_unknown_key_is_rejected",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0035,
+        "duration_s": 0.0031,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_invalid_exposure_is_rejected",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0035,
+        "duration_s": 0.0034,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_position_limit_cannot_exceed_total_exposure",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -170,35 +170,35 @@
         "nodeid": "tests/test_config.py::test_environment_overrides",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0036,
+        "duration_s": 0.0035,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_proxy_environment_override",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0033,
+        "duration_s": 0.003,
         "message": ""
       },
       {
         "nodeid": "tests/test_config.py::test_staleness_must_exceed_poll_interval",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0036,
+        "duration_s": 0.0033,
         "message": ""
       },
       {
         "nodeid": "tests/test_engine.py::test_successful_execution_updates_portfolio",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0008,
+        "duration_s": 0.0009,
         "message": ""
       },
       {
         "nodeid": "tests/test_engine.py::test_transient_failure_is_retried_with_same_idempotency_key",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0116,
+        "duration_s": 0.012,
         "message": ""
       },
       {
@@ -212,21 +212,21 @@
         "nodeid": "tests/test_engine.py::test_repeated_failures_trip_the_kill_switch",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.028,
+        "duration_s": 0.0302,
         "message": ""
       },
       {
         "nodeid": "tests/test_engine.py::test_duplicate_order_is_blocked_by_guards",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0043,
+        "duration_s": 0.0045,
         "message": ""
       },
       {
         "nodeid": "tests/test_engine.py::test_kill_switch_blocks_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0067,
+        "duration_s": 0.0068,
         "message": ""
       },
       {
@@ -240,7 +240,7 @@
         "nodeid": "tests/test_engine.py::test_non_actionable_signal_is_ignored",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -254,28 +254,28 @@
         "nodeid": "tests/test_engine.py::test_close_order_survives_a_cheap_wide_book",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0006,
+        "duration_s": 0.0005,
         "message": ""
       },
       {
         "nodeid": "tests/test_guards.py::test_kill_switch_blocks_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0037,
+        "duration_s": 0.0038,
         "message": ""
       },
       {
         "nodeid": "tests/test_guards.py::test_released_kill_switch_allows_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0059,
+        "duration_s": 0.0058,
         "message": ""
       },
       {
         "nodeid": "tests/test_guards.py::test_duplicate_order_is_blocked",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
@@ -303,7 +303,7 @@
         "nodeid": "tests/test_guards.py::test_price_must_respect_tick_size",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
@@ -317,7 +317,7 @@
         "nodeid": "tests/test_guards.py::test_round_price_uses_token_tick",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -331,7 +331,7 @@
         "nodeid": "tests/test_guards.py::test_open_order_limit",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0005,
+        "duration_s": 0.0006,
         "message": ""
       },
       {
@@ -366,21 +366,21 @@
         "nodeid": "tests/test_http.py::test_retries_on_server_error_then_succeeds",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0047,
+        "duration_s": 0.0048,
         "message": ""
       },
       {
         "nodeid": "tests/test_http.py::test_retry_exhaustion_raises_transport_error",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0095,
+        "duration_s": 0.009,
         "message": ""
       },
       {
         "nodeid": "tests/test_http.py::test_rate_limit_error_is_reported",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0088,
+        "duration_s": 0.0092,
         "message": ""
       },
       {
@@ -394,28 +394,28 @@
         "nodeid": "tests/test_http.py::test_network_error_is_retried",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0039,
+        "duration_s": 0.004,
         "message": ""
       },
       {
         "nodeid": "tests/test_http.py::test_circuit_breaker_opens_and_blocks_calls",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0173,
+        "duration_s": 0.017,
         "message": ""
       },
       {
         "nodeid": "tests/test_http.py::test_circuit_breaker_resets_after_timeout",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0208,
+        "duration_s": 0.021,
         "message": ""
       },
       {
         "nodeid": "tests/test_http.py::test_rate_limiter_enforces_minimum_interval",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0292,
+        "duration_s": 0.0255,
         "message": ""
       },
       {
@@ -436,7 +436,7 @@
         "nodeid": "tests/test_live_path.py::test_rejected_order_is_reported",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -450,7 +450,7 @@
         "nodeid": "tests/test_live_path.py::test_live_broker_reports_rejections",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0002,
         "message": ""
       },
       {
@@ -506,7 +506,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l3_backtest_reports_the_real_exposure",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.021,
+        "duration_s": 0.022,
         "message": ""
       },
       {
@@ -520,7 +520,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l5_short_secret_is_masked_completely",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -548,14 +548,14 @@
         "nodeid": "tests/test_low_regressions.py::test_l7_server_error_is_counted_as_a_failure",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0032,
+        "duration_s": 0.0039,
         "message": ""
       },
       {
         "nodeid": "tests/test_low_regressions.py::test_l7_rate_limit_is_counted_as_a_failure",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0031,
+        "duration_s": 0.0034,
         "message": ""
       },
       {
@@ -583,7 +583,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l8_cli_uses_the_configured_log_file_and_level",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0133,
+        "duration_s": 0.0143,
         "message": ""
       },
       {
@@ -597,14 +597,14 @@
         "nodeid": "tests/test_low_regressions.py::test_l9_data_host_is_gone",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_low_regressions.py::test_l9_heartbeat_interval_is_applied",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0111,
+        "duration_s": 0.0115,
         "message": ""
       },
       {
@@ -632,7 +632,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l11_invalid_history_window_is_rejected[1]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -653,7 +653,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l12_book_command_reports_zero_mid_and_spread",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0104,
+        "duration_s": 0.0109,
         "message": ""
       },
       {
@@ -667,7 +667,7 @@
         "nodeid": "tests/test_low_regressions.py::test_l13_change_age_follows_the_content",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0005,
         "message": ""
       },
       {
@@ -702,28 +702,28 @@
         "nodeid": "tests/test_marketdata.py::test_book_becomes_stale_when_the_feed_stops",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
         "nodeid": "tests/test_marketdata.py::test_out_of_order_snapshots_are_ignored",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
         "nodeid": "tests/test_marketdata.py::test_history_is_bounded",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0008,
+        "duration_s": 0.0005,
         "message": ""
       },
       {
         "nodeid": "tests/test_marketdata.py::test_recorder_roundtrip",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0124,
+        "duration_s": 0.0101,
         "message": ""
       },
       {
@@ -737,7 +737,7 @@
         "nodeid": "tests/test_monitoring.py::test_alert_is_raised_when_the_window_threshold_is_reached",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0043,
+        "duration_s": 0.004,
         "message": ""
       },
       {
@@ -751,14 +751,14 @@
         "nodeid": "tests/test_monitoring.py::test_success_resets_the_window",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_paper_broker.py::test_buy_fills_at_best_ask",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0005,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
@@ -786,7 +786,7 @@
         "nodeid": "tests/test_paper_broker.py::test_rejection_rate_is_respected",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0043,
+        "duration_s": 0.0046,
         "message": ""
       },
       {
@@ -807,35 +807,140 @@
         "nodeid": "tests/test_paper_broker.py::test_fill_ratio_limits_size",
         "phase": "call",
         "outcome": "passed",
+        "duration_s": 0.0004,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_total_exposure_limit_does_not_block_a_close",
+        "phase": "call",
+        "outcome": "passed",
         "duration_s": 0.0003,
         "message": ""
       },
       {
-        "nodeid": "tests/test_regressions.py::test_h1_cancel_uses_the_exchange_order_id",
+        "nodeid": "tests/test_reduce_only_limits.py::test_daily_loss_limit_does_not_block_a_close",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0003,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_drawdown_limit_does_not_block_a_close",
         "phase": "call",
         "outcome": "passed",
         "duration_s": 0.0004,
         "message": ""
       },
       {
-        "nodeid": "tests/test_regressions.py::test_h1_state_is_found_through_the_exchange_order_id",
+        "nodeid": "tests/test_reduce_only_limits.py::test_order_rate_limit_does_not_block_a_close",
         "phase": "call",
         "outcome": "passed",
         "duration_s": 0.0003,
         "message": ""
       },
       {
+        "nodeid": "tests/test_reduce_only_limits.py::test_daily_order_limit_does_not_block_a_close",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0003,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_check_limits_accepts_a_reduce_only_order",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0003,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_a_short_cover_is_not_blocked_by_the_cash_reserve",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0003,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_an_entry_is_still_blocked_by_the_total_exposure_limit",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0054,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_an_entry_is_still_blocked_by_the_daily_loss_limit",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.004,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_an_entry_is_still_blocked_by_the_drawdown_limit",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0041,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_an_entry_is_still_blocked_by_the_order_rate_limit",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0043,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_an_entry_is_still_blocked_by_the_cash_reserve",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.004,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_a_close_does_not_get_a_free_pass_on_a_zero_size",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0041,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_the_exemption_does_not_change_the_order_counting",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0006,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_reduce_only_limits.py::test_a_stop_loss_reaches_the_broker_while_the_portfolio_is_over_the_limit",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0007,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_regressions.py::test_h1_cancel_uses_the_exchange_order_id",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0003,
+        "message": ""
+      },
+      {
+        "nodeid": "tests/test_regressions.py::test_h1_state_is_found_through_the_exchange_order_id",
+        "phase": "call",
+        "outcome": "passed",
+        "duration_s": 0.0004,
+        "message": ""
+      },
+      {
         "nodeid": "tests/test_regressions.py::test_h1_unknown_order_is_not_reported_as_cancelled",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0049,
+        "duration_s": 0.0056,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_h2_close_order_is_priced_at_the_bid",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0007,
+        "duration_s": 0.0009,
         "message": ""
       },
       {
@@ -849,7 +954,7 @@
         "nodeid": "tests/test_regressions.py::test_h3_recorder_is_created_and_filled",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0549,
+        "duration_s": 0.0597,
         "message": ""
       },
       {
@@ -863,14 +968,14 @@
         "nodeid": "tests/test_regressions.py::test_m2_total_exposure_is_absolute_for_shorts",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_m2_total_exposure_limit_blocks_a_new_long_next_to_a_short",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0047,
+        "duration_s": 0.0038,
         "message": ""
       },
       {
@@ -891,21 +996,21 @@
         "nodeid": "tests/test_regressions.py::test_m4_stale_book_does_not_trigger_a_stop_loss",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0041,
+        "duration_s": 0.0039,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_m5_unexpected_exception_does_not_kill_the_loop",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0163,
+        "duration_s": 0.0156,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_m6_doctor_offline_exit_code_is_nonzero_on_failure",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0311,
+        "duration_s": 0.0297,
         "message": ""
       },
       {
@@ -919,28 +1024,28 @@
         "nodeid": "tests/test_regressions.py::test_m7_missing_default_config_is_an_error",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0007,
+        "duration_s": 0.0008,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_m8_alert_is_raised_once_per_threshold_crossing",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0039,
+        "duration_s": 0.0037,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_m8_alert_is_rearmed_after_the_window_drains",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0061,
+        "duration_s": 0.0063,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_backtest_start_equity_is_the_configured_capital",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0013,
+        "duration_s": 0.0012,
         "message": ""
       },
       {
@@ -989,42 +1094,42 @@
         "nodeid": "tests/test_regressions.py::test_config_can_be_given_after_the_subcommand",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0049,
+        "duration_s": 0.005,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_config_before_the_subcommand_still_works",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0045,
+        "duration_s": 0.0046,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_global_option_before_the_subcommand_is_not_overwritten",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0047,
+        "duration_s": 0.0075,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_absent_global_options_are_simply_missing",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0045,
+        "duration_s": 0.0046,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_every_subcommand_accepts_the_global_options[argv0]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0072,
+        "duration_s": 0.0048,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_every_subcommand_accepts_the_global_options[argv1]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0044,
+        "duration_s": 0.0046,
         "message": ""
       },
       {
@@ -1038,98 +1143,98 @@
         "nodeid": "tests/test_regressions.py::test_every_subcommand_accepts_the_global_options[argv3]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0048,
+        "duration_s": 0.0045,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_every_subcommand_accepts_the_global_options[argv4]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0046,
+        "duration_s": 0.0044,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_every_subcommand_accepts_the_global_options[argv5]",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0049,
+        "duration_s": 0.0048,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_no_tokens_error_names_the_configuration_file",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.015,
+        "duration_s": 0.0066,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_no_tokens_error_falls_back_to_a_generic_source",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0096,
+        "duration_s": 0.0119,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_run_aborts_when_no_token_has_an_order_book",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0157,
+        "duration_s": 0.0148,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_empty_book_error_names_the_configuration_file",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.02,
+        "duration_s": 0.0191,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_partial_missing_book_warns_once_per_token",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.2662,
+        "duration_s": 0.269,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_run_does_not_abort_while_books_are_available",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.1817,
+        "duration_s": 0.2236,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_heartbeat_is_logged_while_the_loop_runs",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.2632,
+        "duration_s": 0.1763,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_heartbeat_is_throttled_by_the_interval",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.2792,
+        "duration_s": 0.2473,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_find_live_tokens_reads_the_gamma_payload",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0067,
+        "duration_s": 0.0066,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_find_live_tokens_keeps_only_tradable_books",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0068,
+        "duration_s": 0.0062,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_find_live_tokens_renders_a_paste_ready_block",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.007,
+        "duration_s": 0.0064,
         "message": ""
       },
       {
@@ -1143,21 +1248,21 @@
         "nodeid": "tests/test_regressions.py::test_p1_an_opposing_signal_closes_the_position_instead_of_flipping_it",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_p1_an_open_position_is_taken_profit_after_enough_spreads",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0004,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_p1_an_entry_is_blocked_when_the_market_cannot_pay_the_spread",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0011,
+        "duration_s": 0.001,
         "message": ""
       },
       {
@@ -1178,14 +1283,14 @@
         "nodeid": "tests/test_regressions.py::test_p6_the_gate_is_never_weaker_than_the_profit_target",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0011,
+        "duration_s": 0.001,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_p7_partial_exits_are_booked_as_one_round_trip",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -1206,7 +1311,7 @@
         "nodeid": "tests/test_regressions.py::test_p2_the_stop_distance_scales_with_the_entry_price",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -1220,7 +1325,7 @@
         "nodeid": "tests/test_regressions.py::test_p3_a_buy_is_capped_by_the_depth_reachable_at_its_limit",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0007,
+        "duration_s": 0.0006,
         "message": ""
       },
       {
@@ -1255,70 +1360,70 @@
         "nodeid": "tests/test_regressions.py::test_f1_a_quiet_market_does_not_block_trading",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0041,
+        "duration_s": 0.0039,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f1_a_book_beyond_the_hard_limit_is_not_traded",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0043,
+        "duration_s": 0.0035,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f1_a_quiet_book_does_not_trigger_a_stop_loss",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0045,
+        "duration_s": 0.0037,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f2_consecutive_poll_failures_stop_the_run",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0153,
+        "duration_s": 0.0149,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f2_a_single_failed_poll_does_not_stop_the_run",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0152,
+        "duration_s": 0.0139,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f3_the_heartbeat_reports_fresh_and_quiet_books",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0042,
+        "duration_s": 0.0037,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f4_the_status_counts_the_errors",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0011,
+        "duration_s": 0.0009,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f4_the_alert_reports_the_total_count_and_the_duration",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0037,
+        "duration_s": 0.0034,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f4_a_persistent_failure_is_reported_again",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0088,
+        "duration_s": 0.0093,
         "message": ""
       },
       {
         "nodeid": "tests/test_regressions.py::test_f5_paper_fills_are_recorded",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0499,
+        "duration_s": 0.0603,
         "message": ""
       },
       {
@@ -1332,21 +1437,21 @@
         "nodeid": "tests/test_resting_orders.py::test_r1_a_resting_order_keeps_its_slot_until_it_is_swept",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0007,
+        "duration_s": 0.0006,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r2_the_sweeper_pulls_an_order_that_rested_too_long",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0047,
+        "duration_s": 0.0043,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r2_the_sweeper_leaves_a_fresh_order_alone",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0006,
+        "duration_s": 0.0007,
         "message": ""
       },
       {
@@ -1360,7 +1465,7 @@
         "nodeid": "tests/test_resting_orders.py::test_r2_the_sweeper_survives_a_broken_venue",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0079,
+        "duration_s": 0.0078,
         "message": ""
       },
       {
@@ -1381,35 +1486,35 @@
         "nodeid": "tests/test_resting_orders.py::test_r3_the_stop_loss_is_not_blocked_by_resting_entry_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0056,
+        "duration_s": 0.0047,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r3_a_reduce_only_order_passes_the_open_order_guard",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r4_the_paper_app_does_not_leave_orders_behind",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.1173,
+        "duration_s": 0.0534,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r4_the_engine_uses_the_paper_venue_without_waiting",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0206,
+        "duration_s": 0.0191,
         "message": ""
       },
       {
         "nodeid": "tests/test_resting_orders.py::test_r4_the_heartbeat_reports_the_open_orders",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0019,
+        "duration_s": 0.0017,
         "message": ""
       },
       {
@@ -1430,7 +1535,7 @@
         "nodeid": "tests/test_risk.py::test_sizing_is_limited_by_available_cash",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0002,
         "message": ""
       },
       {
@@ -1451,14 +1556,14 @@
         "nodeid": "tests/test_risk.py::test_evaluate_rejects_order_above_position_limit",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0044,
+        "duration_s": 0.004,
         "message": ""
       },
       {
         "nodeid": "tests/test_risk.py::test_evaluate_rejects_when_cash_reserve_would_be_broken",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0037,
+        "duration_s": 0.0034,
         "message": ""
       },
       {
@@ -1472,14 +1577,14 @@
         "nodeid": "tests/test_risk.py::test_drawdown_limit_trips",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_risk.py::test_order_rate_limit_trips",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -1500,77 +1605,77 @@
         "nodeid": "tests/test_risk.py::test_short_cover_realises_pnl",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0002,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_generation_is_deterministic_for_a_seed",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0127,
+        "duration_s": 0.0979,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_different_seeds_produce_different_paths",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.1402,
+        "duration_s": 0.0078,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_prices_stay_inside_the_probability_range",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0251,
+        "duration_s": 0.0267,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_books_are_sorted_and_have_two_sides",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0028,
+        "duration_s": 0.0027,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_scenarios_produce_different_liquidity",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0251,
+        "duration_s": 0.0244,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_backtest_is_reproducible",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.7541,
+        "duration_s": 0.6176,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_backtest_respects_the_position_limit",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.5655,
+        "duration_s": 0.4276,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_backtest_survives_execution_failures",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.3585,
+        "duration_s": 0.3206,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_backtest_handles_the_stressed_scenario",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.2934,
+        "duration_s": 0.2865,
         "message": ""
       },
       {
         "nodeid": "tests/test_simulation.py::test_metrics_computation",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0004,
+        "duration_s": 0.0003,
         "message": ""
       },
       {
@@ -1584,14 +1689,14 @@
         "nodeid": "tests/test_strategy.py::test_reversion_fades_bid_heavy_book",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0011,
+        "duration_s": 0.001,
         "message": ""
       },
       {
         "nodeid": "tests/test_strategy.py::test_reversion_buys_ask_heavy_book",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0009,
+        "duration_s": 0.001,
         "message": ""
       },
       {
@@ -1654,7 +1759,7 @@
         "nodeid": "tests/test_strategy.py::test_unknown_strategy_raises",
         "phase": "call",
         "outcome": "passed",
-        "duration_s": 0.0003,
+        "duration_s": 0.0002,
         "message": ""
       }
     ]
@@ -1670,32 +1775,32 @@
       "summary": {
         "metrics": {
           "start_equity": 1000.0,
-          "final_equity": 1017.54525,
-          "total_return": 0.01754525000000001,
-          "max_drawdown": 0.013036769710709136,
-          "sharpe": 0.8771575742289811,
-          "sortino": 1.388930308451614,
-          "win_rate": 0.5555555555555556,
-          "profit_factor": 1.562741581498952,
-          "num_trades": 27,
-          "num_wins": 15,
-          "num_losses": 11,
-          "avg_win": 2.544393333333334,
-          "avg_loss": 2.2202181818181823,
+          "final_equity": 1005.34785,
+          "total_return": 0.005347849999999994,
+          "max_drawdown": 0.0165207339211817,
+          "sharpe": 0.3147603973527956,
+          "sortino": 0.44972130694259094,
+          "win_rate": 0.4583333333333333,
+          "profit_factor": 1.0504228264308106,
+          "num_trades": 24,
+          "num_wins": 11,
+          "num_losses": 12,
+          "avg_win": 2.9280727272727276,
+          "avg_loss": 2.5552249999999987,
           "total_fees": 0.0,
-          "time_in_market": 0.545,
-          "avg_gross_exposure": 0.01932959542009457,
-          "turnover": 2236.36,
-          "orders_submitted": 61,
-          "orders_blocked": 80,
-          "risk_violations": 80
+          "time_in_market": 0.415,
+          "avg_gross_exposure": 0.013697370486881416,
+          "turnover": 1981.61,
+          "orders_submitted": 62,
+          "orders_blocked": 81,
+          "risk_violations": 81
         },
         "books_processed": 400,
         "signals_generated": 400,
-        "signals_actionable": 124,
-        "orders": 141,
-        "orders_executed": 55,
-        "risk_blocks": 80,
+        "signals_actionable": 127,
+        "orders": 143,
+        "orders_executed": 49,
+        "risk_blocks": 81,
         "config": {
           "seed": 42,
           "start_equity": 1000.0,
@@ -1734,32 +1839,32 @@
       "summary": {
         "metrics": {
           "start_equity": 1000.0,
-          "final_equity": 965.625,
-          "total_return": -0.034375,
-          "max_drawdown": 0.044589437633840955,
-          "sharpe": -0.8016767842163706,
-          "sortino": -1.038699286118482,
+          "final_equity": 968.0256,
+          "total_return": -0.031974399999999945,
+          "max_drawdown": 0.042214231320814415,
+          "sharpe": -0.7561229892090034,
+          "sortino": -0.9896477495737787,
           "win_rate": 0.36363636363636365,
-          "profit_factor": 0.48678786684403286,
+          "profit_factor": 0.5048831285469848,
           "num_trades": 11,
           "num_wins": 4,
           "num_losses": 7,
           "avg_win": 8.151275,
-          "avg_loss": 9.568585714285714,
+          "avg_loss": 9.225642857142857,
           "total_fees": 0.0,
-          "time_in_market": 0.1175,
-          "avg_gross_exposure": 0.004216587048162402,
+          "time_in_market": 0.1125,
+          "avg_gross_exposure": 0.0036243517519448736,
           "turnover": 702.45,
           "orders_submitted": 26,
-          "orders_blocked": 41,
-          "risk_violations": 2
+          "orders_blocked": 40,
+          "risk_violations": 1
         },
         "books_processed": 400,
         "signals_generated": 400,
         "signals_actionable": 56,
-        "orders": 67,
+        "orders": 66,
         "orders_executed": 22,
-        "risk_blocks": 2,
+        "risk_blocks": 1,
         "config": {
           "seed": 13,
           "start_equity": 1000.0,

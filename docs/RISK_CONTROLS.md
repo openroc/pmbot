@@ -71,15 +71,34 @@ Evaluated in this order, before every order:
 The loss and drawdown breakers are portfolio-wide and do not reset when a
 position is closed — they reset when the trading day rolls over (local date).
 
+**A reduce-only order is exempt from every limit in this section** (and from
+the per-order evaluation below). A closing order only ever shrinks the risk it
+is measured against, so a stop-loss must not be refused by the very exposure it
+is meant to remove. This was not theoretical: a paper run logged
+
+```
+stop-loss not executed (max_total_exposure): total exposure 62.56% exceeds limit 60.00%
+```
+
+and the bot kept holding the position it was trying to escape. Stopping
+trading altogether stays the kill switch's job.
+
 ### Per-order evaluation (`RiskManager.evaluate`)
 
 | Rule | Trigger |
 | --- | --- |
 | `non_positive_size` | computed size ≤ 0 |
+| `nothing_to_close` | a reduce-only order that does not reduce anything (no opposite position) |
 | `no_equity` | portfolio equity ≤ 0 |
 | `min_cash_reserve` | buy cost > cash − reserve |
 | `max_position_per_market` | size > per-market headroom (both directions) |
 | `max_total_exposure` | projected exposure value > `equity * max_total_exposure` |
+
+Two conditions survive the reduce-only exemption, because they are about the
+order itself and not about the risk it adds: the size must be positive
+(`non_positive_size`), and there must actually be a position to reduce
+(`nothing_to_close`). A stale close signal that reduces nothing must not be
+waved through on the strength of the exemption.
 
 ---
 
@@ -165,6 +184,7 @@ Four independent mechanisms:
 | thin book | `strategy.min_depth` — no signal is produced |
 | sudden liquidity loss | `risk.max_book_participation` caps the size; the minimum order size keeps dust orders out |
 | price gaps | `risk.max_price_deviation` rejects entry orders far from the reference price (a closing order is exempt) |
+| the portfolio is over its own limits | the loss, drawdown and exposure breakers stop **new** positions; a closing order is exempt, so the bot can always flatten |
 | API outage / 5xx storm | circuit breaker in `ResilientSession` stops hammering the endpoint; the breaker resets after `network.circuit_reset_s` |
 | rate limiting (429) | token-bucket limiter + `Retry-After` backoff; `RateLimitError` after the retries are exhausted |
 | exchange rejects the order | recorded as `order_rejected`, counted, and reported; the order is not silently retried as a new order |

@@ -1,6 +1,6 @@
 # pmbot verification report
 
-- Generated: `2026-12-15T02:24:42+00:00`
+- Generated: `2026-12-15T02:45:58+00:00`
 - Python: `3.12.12`
 - Platform: `Windows 10 (AMD64)`
 - Command: `python scripts/verify.py`
@@ -10,12 +10,12 @@
 | metric | value |
 | --- | --- |
 | exit code | 0 |
-| tests collected | 235 |
-| passed | 235 |
+| tests collected | 250 |
+| passed | 250 |
 | failed | 0 |
 | errors | 0 |
 | skipped | 0 |
-| duration | 8.26 s |
+| duration | 7.985 s |
 
 ### Test files
 
@@ -33,6 +33,7 @@
 | `tests/test_marketdata.py` | 7/7 passed | |
 | `tests/test_monitoring.py` | 4/4 passed | |
 | `tests/test_paper_broker.py` | 8/8 passed | |
+| `tests/test_reduce_only_limits.py` | 15/15 passed | |
 | `tests/test_regressions.py` | 73/73 passed | |
 | `tests/test_resting_orders.py` | 13/13 passed | |
 | `tests/test_risk.py` | 13/13 passed | |
@@ -45,8 +46,8 @@ No failing tests.
 
 | scenario | seed | steps | reject rate | fill ratio | trades | return | max DD | Sharpe | risk blocks | exit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| calm | 42 | 400 | 0.0 | 1.0 | 27 | 1.75% | 1.30% | 0.877 | 80 | 0 |
-| volatile | 13 | 400 | 0.0 | 1.0 | 11 | -3.44% | 4.46% | -0.802 | 2 | 0 |
+| calm | 42 | 400 | 0.0 | 1.0 | 24 | 0.53% | 1.65% | 0.315 | 81 | 0 |
+| volatile | 13 | 400 | 0.0 | 1.0 | 11 | -3.20% | 4.22% | -0.756 | 1 | 0 |
 | illiquid | 7 | 400 | 0.0 | 1.0 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 | stressed | 99 | 400 | 0.25 | 0.6 | 0 | 0.00% | 0.00% | 0.000 | 0 | 0 |
 

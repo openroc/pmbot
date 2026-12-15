@@ -129,6 +129,7 @@ class ExecutionEngine:
             token_id=order.token_id,
             size=order.size,
             weight=signal.size_weight,
+            reduce_only=order.reduce_only,
         )
         if not decision.approved:
             self.stats["blocked"] += 1
